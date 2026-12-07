@@ -1,6 +1,6 @@
 # GPT Thinking 配置：目标约定
 
-状态：已整理用户确认的行为；尚未实施。技术路线及未定工程细节见 [METHOD](thinking-config.METHOD.md)，执行状态见 [PLAN](thinking-config.PLAN.md)。本文中的代码路径均相对仓库根目录。
+状态：已实现并完成自动检查和独立代码审查；思源宿主与真实 API 待验收。技术路线见 [METHOD](thinking-config.METHOD.md)，执行状态见 [PLAN](thinking-config.PLAN.md)，证据见 [VERIFICATION](thinking-config.VERIFICATION.md)。本文中的代码路径均相对仓库根目录。
 
 ## 1. 目标与范围
 

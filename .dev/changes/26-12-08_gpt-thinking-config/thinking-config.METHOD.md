@@ -6,7 +6,7 @@
 
 - 从 `quasi-main @ 4731c8a` 创建 `feat/gpt-thinking-config`；worktree 为 `.worktrees/261208_gpt-thinking-config`。
 - 旧 `feat/gpt-gemini-thinking-level @ ac4cde5` 只供参考，不整包 cherry-pick。其型号白名单、运行时换档和 Gemini 专属会话分支不进入新实现。
-- 当前只建立 change 文档，尚未修改生产代码。实施方案先交独立 subagent 审查，主 Agent 核实结果后再实施。
+- 用户已授权按文档开始实施；文档与路线已经独立只读审查。完成后另起独立 subagent，按 `review-code` 的 Stage 0、正确性与可维护性规范审查实际 diff，主 Agent 核实反馈。
 - 请求流程仍由通用 adapter 和各 Native builder 拥有，不新增统一型号能力解析器或 Gemini 会话状态模块。
 
 ## 2. 已检查的基线与拟改位置
@@ -33,11 +33,11 @@
 3. 仅应用用户显式填写的字符串映射，或所选预算/布尔模式所需翻译。不使用 supportedEfforts 校验或修正请求值。
 4. 在对应 Native builder 中写入原生字段和明确的摘要配置。错误沿用现有展示路径，不自动试别的值。
 
-菜单仍从 supportedEfforts 获取显示子集。已有值不在当前菜单子集时，需在会话控件中如实呈现已保存状态而不写回替代值；具体最小 UI 表达需核查 SelectInput 对列表外 value 的行为后确定。
+菜单仍从 supportedEfforts 获取显示子集。已有值不在当前菜单子集时，会话下拉中补一项带“已保存，不在可选范围”的当前值，不写回替代值；切换到用户勾选的档位后，该额外项自然消失。快捷菜单仍只列用户配置的子集。
 
-## 4. 摘要配置：工程提案，尚未定稿
+## 4. 摘要配置：当前采用的工程方案
 
-候选是在 `options.compat.thinking` 增加一个可选 `includeThoughts?: boolean`，表示用户是否请求可读摘要：
+在 `options.compat.thinking` 增加可选 `includeThoughts?: boolean`，表示用户是否请求可读摘要：
 
 | 配置 | Gemini | Claude Native |
 |---|---|---|
@@ -45,7 +45,7 @@
 | false | thinkingConfig.includeThoughts=false | thinking.display=omitted |
 | 会话取消发送 | 不自动构造 thinkingConfig | 不自动构造 thinking/effort |
 
-它是模型配置的一部分，不是给两个协议各新增一套会话开关。原型建议将开关放在 Provider 内模型设置，并在字段缺失时默认请求摘要，以支持既有 reasoning 展示；这个字段命名、位置与缺省值仍属当前技术提案，用户未逐项确认。实施前在方案审查中明确其旧配置行为，不把 HTML 原型当成批准依据。
+它是模型配置的一部分，开关放在 Provider 内模型设置，不新增会话摘要状态。字段缺失时默认请求摘要，以支持既有 reasoning 展示；无需写回旧存档。实施前已向用户说明采用这一方案。字段名称和放置仍属于技术路线，不作为 TARGET-SPEC 对其他实现方式的硬性限制。
 
 标准 OpenAI 兼容风格不承诺存在相同的摘要请求选项。未知服务商是否接受某原生字段交给服务商反馈，不新增客户端按型号猜测。
 
@@ -55,11 +55,11 @@
 
 `src/func/gpt/chat/ChatSession/use-openai-endpoints.ts` 的 `buildChatOption()` 将 customOptions 作为高优先级配置合并。随后 Native builder 会透传未知字段，再重建 thinking；现状可丢掉手写的 display。不能只改上游合并而误以为问题已解决。
 
-实施前整理“自动字段 + 显式 JSON”碰撞样例，核查现有测试和参数入口。至少保留不冲突的 thinking/output_config 扩展；同字段冲突优先级如果会改变用户可观察行为，应带真实请求例子确认，而不是顺手重构整条合并链。关闭发送控制的是自动注入，不是无条件删除用户手写的全部原生 JSON。
+沿用上游显式 JSON 高优先级约定。局部扩展合入自动字段，同名字段由显式值覆盖。若用户已给出完整原生控制模式（Claude thinking.type，或 Gemini thinkingConfig.thinkingLevel/thinkingBudget），整块以显式配置为准，不混入另一模式的预算、档位或摘要默认值。Claude output_config 逐字段保留显式值。关闭发送只停止自动注入，不删除手写原生 JSON。由生产链测试覆盖碰撞，不新增通用合并框架。
 
 ### 预算/布尔模式
 
-先列出 Claude manual-budget、DeepSeek 与 Qwen 的 effort/none/未设置/发送开关 truth table。保留明确的模式语义和显式映射；取消发送必须不再补布尔关闭字段。预算 none 的完整编辑与取值策略未在原型中确认，不得用一个默认数字兜底装作已解决；如需改变其既有外部语义，再针对这个差异询问用户。
+保留已有模式语义：Claude manual-budget 的 none 不自动注入 thinking；DeepSeek 的 none 生成 thinking.type=disabled 且不发 effort；Qwen 的 none 生成 enable_thinking=false。这些不是标准字符串模式，不套用“none 字面值”规则。所有模式中，effort 缺失或会话取消发送均不补关闭字段，显式原生 JSON 仍可透传。Provider 必须按所选模式说明上述差异。
 
 ### Preset 与已有配置
 
@@ -67,10 +67,10 @@
 
 ## 6. 验证与证据边界
 
-- 生产入口参考 `tests/gpt-protocol-native.test.ts`，其当前 Claude thinking 测试只覆盖手动预算与 max_tokens 的矛盾，未覆盖 adaptive/none/换档/摘要。新增测试应经过生产请求链捕获载荷，而不是复制新逻辑另测一遍。
-- 建议先记录基线，再跑 `pnpm run test:gpt-chat`、`pnpm run test:gpt-protocol` 及受影响回归；最终补 `type-check`、`build:publish`。完整命令结果归 PLAN，不在这里预报通过。
-- 历史同基线检查存在 7 条 type-check 诊断；provider-transfer runner 曾因误用 Vite build 无法找到输出。新分支尚未复跑，不能直接引用旧结果当本次通过，也不借本次修无关 runner。
-- 客观检查由 Agent 完成。没有真实 API/宿主权限时保留未验状态，不能让原型、mock 或构建代替思源操作和服务商验证。
+- 测试经过 `tests/gpt-protocol-native.test.ts` 的真实 complete 请求链，验证原值/none/换档移除、摘要、显式 JSON、预算/布尔与预设，不复制生产算法作为被测替身。
+- Runner 将 SDK 根导入定位到其已安装的 `settings/utils.mjs`，使用真实 pure deepMerge，避免加载宿主 UI，也避免复制库算法。
+- 新分支已经完成测试、类型诊断基线比较及构建；完整结果与独立审查见 [VERIFICATION](thinking-config.VERIFICATION.md)。原版 provider-transfer runner 未顺手修复。
+- 没有真实 API/思源宿主验收证据；不能让 mock 或构建替代这些检查。
 
 ## 7. 参考入口
 

@@ -162,7 +162,7 @@ const ModelConfigPanel: Component<{
     const updateEffortMapValue = (level: ReasoningEffort, value: string) => {
         const nextValue = value.trim();
         const nextMap = { ...getEffortMap() };
-        if (!nextValue || nextValue === level || level === 'none') {
+        if (!nextValue || nextValue === level) {
             delete nextMap[level];
         } else {
             nextMap[level] = nextValue;
@@ -186,15 +186,39 @@ const ModelConfigPanel: Component<{
         updateCompatThinking({ budgetMap: Object.keys(nextMap).length ? nextMap : undefined });
     };
 
-    const effortEditorMode = createMemo<'string-map' | 'budget-map' | 'claude-adaptive'>(() => {
+    const effortEditorMode = createMemo<'string-map' | 'budget-map' | 'claude-adaptive' | 'deepseek-map' | 'qwen-switch'>(() => {
         if (providerProtocol() === 'claude') {
             return getThinkingConfig().claudeMode === 'manual-budget' ? 'budget-map' : 'claude-adaptive';
         }
         if (providerProtocol() === 'gemini') {
-            return 'budget-map';
+            return 'string-map';
         }
+        const style = getThinkingConfig().thinkingStyle ?? 'openai';
+        if (style === 'deepseek') return 'deepseek-map';
+        if (style === 'qwen') return 'qwen-switch';
         return 'string-map';
     });
+
+    const showsStringMapping = () =>
+        effortEditorMode() === 'string-map'
+        || effortEditorMode() === 'claude-adaptive'
+        || effortEditorMode() === 'deepseek-map';
+
+    const effortEditorDescription = () => {
+        const common = '左侧勾选只决定会话设置和快捷菜单显示哪些档位，不会在发送时换档；全部取消勾选表示不限制。';
+        switch (effortEditorMode()) {
+            case 'budget-map':
+                return `${common}右侧填写各档位的 thinking budget；留空使用内置预算。`;
+            case 'qwen-switch':
+                return `${common}Qwen 风格用 enable_thinking 布尔值表达是否思考；右侧不发送映射。`;
+            case 'deepseek-map':
+                return `${common}右侧填写非 none 档位的 reasoning_effort 映射；none 发送 thinking.type = disabled。`;
+            case 'claude-adaptive':
+                return `${common}右侧填写 Claude effort 的显式映射；留空按原值发送，none 也按字面发送。`;
+            default:
+                return `${common}右侧填写 API 原生字符串映射；留空按原值发送，none 也按字面发送。`;
+        }
+    };
 
     const showEffortCompatHelp = () => {
         const protocol = providerProtocol();
@@ -202,10 +226,23 @@ const ModelConfigPanel: Component<{
         const thinking = getThinkingConfig();
         const style = thinking.thinkingStyle ?? 'openai';
         const supported = getSupportedEfforts();
-        const supportedText = supported.length ? supported.join(', ') : '不限制（全部支持）';
+        const supportedText = supported.length ? supported.join(', ') : '不限制（菜单显示全部档位）';
         const mapExample = protocol === 'claude'
             ? '`xhigh -> max`'
             : '`max -> max` / `xhigh -> max`';
+
+        const mappingHelp = (() => {
+            if (mode === 'budget-map') {
+                return '- 数字输入：`budgetMap`，把标准 effort 映射成 thinking token budget。留空使用内置默认值。';
+            }
+            if (mode === 'qwen-switch') {
+                return '- Qwen 风格不读取 `effortMap`；所选档位只决定 `enable_thinking` 的布尔值。';
+            }
+            if (mode === 'deepseek-map') {
+                return `- 字符串输入：\`effortMap\`，把标准 effort 映射成 API 原生字符串。留空表示直接使用 effort 名称。例如 ${mapExample}。\`none\` 是 DeepSeek 的关闭开关，不使用此映射。`;
+            }
+            return `- 字符串输入：\`effortMap\`，把标准 effort 映射成 API 原生字符串。留空表示直接使用 effort 名称，\`none\` 也可以填写。例如 ${mapExample}。`;
+        })();
 
         const sendBehavior = (() => {
             if (protocol === 'claude' && mode === 'claude-adaptive') {
@@ -221,11 +258,14 @@ const ModelConfigPanel: Component<{
 }
 \`\`\`
 
-发送值计算规则：\`effortMap[所选 effort] ?? 所选 effort\`；只有 \`minimal\` 在未填写映射时回退为 \`low\`。
+发送值计算规则：\`effortMap[所选 effort] ?? 所选 effort\`；没有 \`minimal → low\` 之类的内置换档。
 
-- 选择 \`max\` 且右侧留空 → 发送 \`output_config.effort = "max"\`
-- 选择 \`xhigh\` 且右侧填 \`max\` → 发送 \`output_config.effort = "max"\`
-- 选择 \`none\` / 关闭 reasoning → 不发送 \`thinking\`，也不发送 \`output_config.effort\`；已有的其它 \`output_config\` 字段会保留
+- 选择 \`high\` 且右侧留空 → 发送 \`output_config.effort = "high"\`
+- 选择 \`high\` 且右侧填 \`medium\` → 发送 \`output_config.effort = "medium"\`
+- 选择 \`none\` 且右侧留空 → 发送字面值 \`"none"\`；服务商可能拒绝，插件不会改写。若只想不发送，请关闭会话的发送开关（快捷菜单“不设置”）。
+- 关闭发送 → 不自动生成 \`thinking\` 和 \`output_config.effort\`；会话保存的 effort 不变
+
+开启“返回思考摘要”时附带 \`thinking.display = "summarized"\`，关闭时为 \`"omitted"\`；它只影响摘要返回，不改变所选强度。
 `;
             }
             if (protocol === 'claude' && mode === 'budget-map') {
@@ -242,37 +282,51 @@ const ModelConfigPanel: Component<{
 
 右侧数字是 \`thinking.budget_tokens\`。留空时使用内置默认值；\`max\` 默认是 \`65536\`。
 
-此模式不发送 \`output_config.effort\`。
+此模式不自动写入 \`output_config.effort\`。
+
+- 选择 \`none\` → 预算模式的 \`none\` 不自动注入 \`thinking\` / \`budget_tokens\`，也不自动写入 \`output_config.effort\`；它不保证模型关闭思考，模型默认行为由服务商决定。
+- 关闭发送 → 同样不自动注入思考字段；区别是会话仍保存档位，重新开启会恢复。
+
+发送 thinking 时，开启“返回思考摘要”会附带 \`thinking.display = "summarized"\`，关闭时为 \`"omitted"\`。
 `;
             }
             if (protocol === 'gemini') {
                 return `
-## 当前发送方式：Gemini
+## 当前发送方式：Gemini Native
 
 当本次聊天实际选择 \`effort = high\` 时，请求会包含：
 
 \`\`\`json
 {
   "generationConfig": {
-    "thinkingConfig": { "thinkingBudget": 16384 }
+    "thinkingConfig": { "thinkingLevel": "high", "includeThoughts": true }
   }
 }
 \`\`\`
 
-右侧数字是 \`thinkingBudget\`。选择 \`none\` 时发送 \`thinkingBudget = 0\`；\`max\` 默认是 \`65536\`。
+发送值计算规则：\`effortMap[所选 effort] ?? 所选 effort\`。\`none\` 发送字面值 \`"none"\`。
+
+“返回思考摘要”开/关会写入 \`includeThoughts: true/false\`，缺省开启。
+
+旧 Gemini、未知型号或中转别名可能不接受 \`thinkingLevel\`；插件不按型号拦截。被拒绝时，可在会话设置或快捷菜单选择“不设置”来停止发送思考参数。关闭发送后不会自动生成 \`thinkingConfig\`。
+
+旧 \`budgetMap\` 保留在配置中，但不再用于 Gemini Native 请求；现在使用上方字符串映射。
 `;
             }
             if (style === 'qwen') {
                 return `
 ## 当前发送方式：OpenAI-compatible / Qwen
 
-Qwen 风格不发送 \`reasoning_effort\`，只根据是否选择 \`none\` 发送开关：
+Qwen 风格不发送 \`reasoning_effort\`，用布尔开关表达是否思考：
 
 \`\`\`json
 { "enable_thinking": true }
 \`\`\`
 
-因此右侧映射值对 Qwen 风格无效；左侧勾选仍会限制聊天 UI 可选项。
+- 非 \`none\` 档位 → 发送 \`enable_thinking = true\`
+- 选择 \`none\` → 发送 \`enable_thinking = false\`
+- 右侧映射不参与 Qwen 风格。
+- 关闭发送 → 不自动补 \`enable_thinking\`（不会用 \`false\` 代替）。
 `;
             }
             if (style === 'deepseek') {
@@ -288,7 +342,11 @@ Qwen 风格不发送 \`reasoning_effort\`，只根据是否选择 \`none\` 发�
 }
 \`\`\`
 
-\`reasoning_effort\` 的发送值为 \`effortMap[所选 effort] ?? 所选 effort\`。选择 \`none\` 时发送 \`thinking.type = "disabled"\`，且不发送 \`reasoning_effort\`。
+非 \`none\` 档位的发送值为 \`effortMap[所选 effort] ?? 所选 effort\`。
+
+选择 \`none\` 时发送 \`thinking.type = "disabled"\`，且不发送 \`reasoning_effort\`；这里的 \`none\` 是 DeepSeek 风格的关闭开关，不使用右侧映射。
+
+关闭发送 → 不自动补 \`thinking\` 或 \`reasoning_effort\`（不会用 \`disabled\` 代替）。
 `;
             }
             return `
@@ -300,7 +358,9 @@ Qwen 风格不发送 \`reasoning_effort\`，只根据是否选择 \`none\` 发�
 { "reasoning_effort": "max" }
 \`\`\`
 
-\`reasoning_effort\` 的发送值为 \`effortMap[所选 effort] ?? 所选 effort\`。选择 \`none\` 时不发送 \`reasoning_effort\`。
+\`reasoning_effort\` 的发送值为 \`effortMap[所选 effort] ?? 所选 effort\`。选择 \`none\` 时发送字面值 \`"none"\`，不是省略字段。
+
+关闭发送 → 不发送 \`reasoning_effort\`；会话保存值不变。
 `;
         })();
 
@@ -314,18 +374,17 @@ Qwen 风格不发送 \`reasoning_effort\`，只根据是否选择 \`none\` 发�
 当前模式：\`${mode}${protocol === 'openai' ? ` / ${style}` : ''}\`  
 当前 supportedEfforts：\`${supportedText}\`
 
-## 左侧勾选：supportedEfforts
+## 左侧勾选：菜单可选档位
 
-左侧只决定“允许用户选择哪些 effort”，以及发送前 clamp 的目标集合。它本身不会作为字段发送。
+左侧 supportedEfforts 只决定会话设置与快捷菜单中显示哪些 effort；它不参与发送校验。
 
-- 有勾选项：只允许这些 effort。
-- 全部取消勾选：存储为空，表示不限制，所有全局 effort 都可用。
-- 如果聊天里保存的 effort 不在勾选集合中，发送前会被 clamp 到最近的可用档位。
+- 有勾选项：菜单只显示这些档位。
+- 全部取消勾选：存储为空，表示不限制，菜单显示所有档位。
+- 会话保存的 effort 不在勾选范围时：设置界面仍显示原值，发送也按原值或显式映射执行，不会自动换成别的档位。
 
-## 右侧输入：effortMap 或 budgetMap
+## 右侧输入
 
-- 字符串输入：\`effortMap\`，把标准 effort 映射成 API 原生字符串。留空表示直接使用 effort 名称。例如 ${mapExample}。
-- 数字输入：\`budgetMap\`，把标准 effort 映射成 thinking token budget。留空使用内置默认值。
+${mappingHelp}
 
 ${sendBehavior}
 `
@@ -643,15 +702,31 @@ ${sendBehavior}
                         </Form.Wrap>
                     </Show>
 
+                    <Show when={providerProtocol() === 'claude' || providerProtocol() === 'gemini'}>
+                        <Form.Wrap
+                            title="返回思考摘要"
+                            description="发送思考参数时，是否请求模型返回可读的思考摘要（Gemini 写入 includeThoughts，Claude 写入 thinking.display）。缺省开启；它只控制摘要返回，不是 thinking 开关，也不改变所选强度。模型是否支持或实际返回摘要由服务商决定。"
+                        >
+                            <Form.Input
+                                type="checkbox"
+                                value={getThinkingConfig().includeThoughts ?? true}
+                                changed={(v) => updateCompatThinking({ includeThoughts: v })}
+                            />
+                        </Form.Wrap>
+                    </Show>
+
                     <Form.Wrap
                         title="Effort 兼容配置"
-                        description={effortEditorMode() === 'budget-map'
-                            ? '左侧勾选表示该 effort 在 supportedEfforts 中可用；右侧填写 thinking budget。留空表示使用内置默认预算；如果全部取消勾选，将写回空值并表示全部支持。'
-                            : '左侧勾选表示该 effort 在 supportedEfforts 中可用；右侧填写 API 原生值映射。留空表示直接使用级别名；如果全部取消勾选，将写回空值并表示全部支持。'}
+                        description={effortEditorDescription()}
                         direction="row"
                         help={showEffortCompatHelp}
                     >
                         <div style={{ width: '100%', display: 'grid', gap: '8px' }}>
+                            <Show when={providerProtocol() === 'gemini' && Object.keys(getBudgetMap()).length > 0}>
+                                <div style={{ color: 'var(--b3-theme-on-surface-light)' }}>
+                                    已保存的旧 budgetMap 不再用于 Gemini Native 请求；配置会保留，当前按字符串档位或显式映射发送。
+                                </div>
+                            </Show>
                             <For each={EFFORT_LEVELS}>
                                 {(level) => (
                                     <div style={{
@@ -670,24 +745,30 @@ ${sendBehavior}
                                             <span>{level}</span>
                                         </label>
 
-                                        <Show when={effortEditorMode() === 'string-map' || effortEditorMode() === 'claude-adaptive'}>
+                                        <Show when={showsStringMapping()}>
                                             <Show
-                                                when={level !== 'none'}
-                                                fallback={<span style={{ color: 'var(--b3-theme-on-surface-light)' }}>关闭 thinking，不需要额外映射</span>}
+                                                when={effortEditorMode() !== 'deepseek-map' || level !== 'none'}
+                                                fallback={<span style={{ color: 'var(--b3-theme-on-surface-light)' }}>DeepSeek 的 none 发送 thinking.type = disabled，不使用映射</span>}
                                             >
                                                 <input
                                                     class="b3-text-field fn__flex-center"
                                                     value={getEffortMap()[level] ?? ''}
-                                                    placeholder={effortEditorMode() === 'claude-adaptive' && level === 'minimal' ? 'low' : level}
+                                                    placeholder={level}
                                                     onChange={(e) => updateEffortMapValue(level, e.currentTarget.value)}
                                                 />
                                             </Show>
                                         </Show>
 
+                                        <Show when={effortEditorMode() === 'qwen-switch'}>
+                                            <span style={{ color: 'var(--b3-theme-on-surface-light)' }}>
+                                                {level === 'none' ? '发送 enable_thinking = false' : '发送 enable_thinking = true'}
+                                            </span>
+                                        </Show>
+
                                         <Show when={effortEditorMode() === 'budget-map'}>
                                             <Show
                                                 when={level !== 'none'}
-                                                fallback={<span style={{ color: 'var(--b3-theme-on-surface-light)' }}>{providerProtocol() === 'gemini' ? 'thinkingBudget = 0（关闭 thinking）' : '关闭 thinking，不使用 budget'}</span>}
+                                                fallback={<span style={{ color: 'var(--b3-theme-on-surface-light)' }}>预算模式的 none 不自动注入 thinking/预算</span>}
                                             >
                                                 <input
                                                     class="b3-text-field fn__flex-center"

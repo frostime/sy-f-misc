@@ -41,6 +41,12 @@ const ChatSessionSetting = (props: {
 
         const options: Record<string, string> = {};
         levels.forEach(level => options[level] = level);
+
+        // 已保存但不在当前勾选范围的旧值仍如实显示；不把它替换成列表内的档位。
+        const saved = config().chatOption.reasoning_effort;
+        if (saved && !levels.includes(saved)) {
+            options[saved] = `${saved}（已保存，不在可选范围）`;
+        }
         return options;
     });
 
@@ -169,7 +175,7 @@ const ChatSessionSetting = (props: {
             <Heading>🧠 Reasoning</Heading>
             <Form.Wrap
                 title="Reasoning Effort"
-                description="模型的 reasoning 级别；toggle 开启后才会发送该参数。可在 Provider 配置 → 参数兼容中限制可用级别。"
+                description="模型的 reasoning 级别；勾选左侧 toggle 后才会发送。Provider 配置勾选的档位决定这里显示哪些选项；none 的具体含义由所选协议/模式决定，不发送请关闭 toggle。勾选范围外的已保存值会保留显示，发送时不会被替换。"
             >
                 <div style={{ display: 'flex', 'align-items': 'center', gap: '8px' }}>
                     <Form.Input
