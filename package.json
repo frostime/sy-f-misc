@@ -1,6 +1,6 @@
 {
   "name": "sy-f-misc",
-  "version": "7.18.2",
+  "version": "7.18.3",
   "type": "module",
   "description": "Frostime 个人插件合集",
   "repository": "https://github.com/frostime/sy-f-misc",
@@ -56,7 +56,7 @@
     "vite-plugin-zip-pack": "^1.2.2"
   },
   "dependencies": {
-    "@frostime/siyuan-plugin-kits": "^1.7.0",
+    "@frostime/siyuan-plugin-kits": "^1.8.0",
     "@frostime/solid-signal-ref": "^2.1.0"
   }
 }

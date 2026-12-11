@@ -172,13 +172,11 @@ const buildPresetSdk = () => {
             openBlock(blockId, { app: thisPlugin().app });
         },
 
-        createDailynote: async (options) => {
-            return createDailynote(
-                options.notebookId,
-                options.date ?? new Date(),
-                options.content ?? '',
-                thisPlugin().app.appId
-            );
+        createDailynote: async (options: { notebookId: string; date?: Date }) => {
+            if ('content' in options && options.content !== undefined) {
+                throw new Error('pluginSdk.createDailynote 的 content 参数已移除；请先创建日记，再追加块');
+            }
+            return createDailynote(options.notebookId, options.date);
         },
 
         argApp: () => thisPlugin().app.appId,
