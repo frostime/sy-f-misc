@@ -1,5 +1,5 @@
 import { appendLog } from '../MessageLogger';
-import { adaptChatOptions, DEFAULT_THINKING_BUDGETS } from './adapter';
+import { adaptChatOptions } from './adapter';
 import {
     applyGeminiModelPlaceholder,
     bindExtraSource,
@@ -157,7 +157,7 @@ const buildGeminiPayload = (
     contents: IGeminiContent[],
     systemPrompt: string,
     option: IChatCompleteOption,
-    runtimeLLM?: IRuntimeLLM,
+    runtimeLLM: IRuntimeLLM,
 ): Record<string, any> => {
     const payload: Record<string, any> = {
         contents,
@@ -197,19 +197,20 @@ const buildGeminiPayload = (
         payload[key] = value;
     });
 
-    // Gemini thinking 参数注入
-    const compat = runtimeLLM?.config?.options?.compat;
-    if (compat?.thinking?.enabled) {
-        const effort = option.reasoning_effort as ReasoningEffort | undefined;
-        const budget = effort === 'none'
-            ? 0
-            : (compat.thinking.budgetMap?.[effort] ?? DEFAULT_THINKING_BUDGETS[effort] ?? 8192);
-        if (effort) {
-            payload.generationConfig = {
-                ...payload.generationConfig,
-                thinkingConfig: { thinkingBudget: budget },
-            };
-        }
+    const thinking = runtimeLLM.config?.options?.compat?.thinking;
+    const effort = option.reasoning_effort as ReasoningEffort | undefined;
+    if (thinking?.enabled && effort) {
+        const explicitThinking = payload.generationConfig?.thinkingConfig;
+        // 用户显式选择 budget 或 level 时，整块透传，不混入另一模式的自动字段。
+        const hasExplicitMode = explicitThinking?.thinkingLevel !== undefined || explicitThinking?.thinkingBudget !== undefined;
+        payload.generationConfig = {
+            ...payload.generationConfig,
+            thinkingConfig: hasExplicitMode ? explicitThinking : {
+                thinkingLevel: thinking.effortMap?.[effort] ?? effort,
+                includeThoughts: thinking.includeThoughts ?? true,
+                ...explicitThinking,
+            },
+        };
     }
 
     return payload;

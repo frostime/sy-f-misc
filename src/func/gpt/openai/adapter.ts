@@ -4,7 +4,7 @@ import { mergeOpenAIStreamToolCalls, parseOpenAIMessage, extractOpenAIDelta } fr
 import { type complete } from "./complete";
 
 // ============================================================================
-// Thinking budget 内置回退表（Claude/Gemini 协议用）
+// Thinking budget 内置回退表（Claude manual-budget 模式用）
 // ============================================================================
 
 export const DEFAULT_THINKING_BUDGETS: Record<string, number> = {
@@ -20,32 +20,13 @@ export const DEFAULT_THINKING_BUDGETS: Record<string, number> = {
 // applyOptionCompat
 // ============================================================================
 
-const ALL_EFFORTS: ReasoningEffort[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-
-/** clamp effort 到 supportedEfforts 中最近的可用值（优先高一级，其次低一级）
- *  注意：'none' 表示关闭 thinking，不参与 clamp，调用方应在调用前过滤 */
-const clampEffort = (
-    effort: ReasoningEffort,
-    supported: ReasoningEffort[],
-): ReasoningEffort => {
-    if (supported.includes(effort)) return effort;
-    const idx = ALL_EFFORTS.indexOf(effort);
-    for (let i = idx + 1; i < ALL_EFFORTS.length; i++) {
-        if (supported.includes(ALL_EFFORTS[i])) return ALL_EFFORTS[i];
-    }
-    for (let i = idx - 1; i >= 0; i--) {
-        if (supported.includes(ALL_EFFORTS[i])) return ALL_EFFORTS[i];
-    }
-    return supported[0];
-};
-
 /**
  * 应用模型兼容配置 + toggle 开关，返回处理后的 option 副本。
  *
  * 处理顺序：
  *   1. toggle=false 的 key 删除
  *   2. compat.unsupported 删除
- *   3. thinking 参数按 supportedEfforts 归一化，OpenAI 兼容路径再按 thinkingStyle 注入
+ *   3. 按用户选择的 thinkingStyle / 显式映射适配 OpenAI 兼容参数；supportedEfforts 仅控制菜单
  */
 export const applyOptionCompat = (
     chatOption: IChatCompleteOption,
@@ -70,48 +51,25 @@ export const applyOptionCompat = (
         }
     }
 
-    // 3. Thinking 参数归一化；OpenAI-compatible 路径继续注入协议字段
     const thinking = compat?.thinking;
-    if (thinking?.enabled) {
-        const rawEffort = option.reasoning_effort as ReasoningEffort | undefined;
-        let effort = rawEffort;
+    const effort = option.reasoning_effort as ReasoningEffort | undefined;
+    // Native 协议由各自 builder 适配；未指定 effort 时不自动补任何思考控制字段。
+    if (!thinking?.enabled || protocol !== 'openai' || !effort) return option;
 
-        // supportedEfforts 校验：none 不参与 clamp 输入；若 clamp 结果为 none 也要写回
-        if (effort && effort !== 'none' && thinking.supportedEfforts?.length) {
-            effort = clampEffort(effort, thinking.supportedEfforts);
-        }
-        if (effort) {
-            option.reasoning_effort = effort;
-        }
-
-        // Claude / Gemini 由各自 payload builder 自己处理 thinking 语义，避免协议字段泄漏
-        if (protocol !== 'openai') {
-            return option;
-        }
-
-        const style = thinking.thinkingStyle ?? 'openai';
-        const effortMap = thinking.effortMap;
-
-        if (style === 'deepseek') {
-            // DeepSeek: 额外发 thinking.type + 保留 reasoning_effort
-            option.thinking = { type: effort && effort !== 'none' ? 'enabled' : 'disabled' };
-            if (effort && effort !== 'none') {
-                option.reasoning_effort = (effortMap?.[effort] ?? effort) as ReasoningEffort;
-            } else {
-                delete option.reasoning_effort;
-            }
-        } else if (style === 'qwen') {
-            // Qwen3: 用 enable_thinking 替代 reasoning_effort
+    const style = thinking.thinkingStyle ?? 'openai';
+    const effortMap = thinking.effortMap;
+    if (style === 'deepseek') {
+        option.thinking = { type: effort === 'none' ? 'disabled' : 'enabled', ...option.thinking };
+        if (effort === 'none') {
             delete option.reasoning_effort;
-            option.enable_thinking = !!(effort && effort !== 'none');
         } else {
-            // openai（默认）: 只发 reasoning_effort
-            if (effort && effort !== 'none') {
-                option.reasoning_effort = (effortMap?.[effort] ?? effort) as ReasoningEffort;
-            } else {
-                delete option.reasoning_effort;
-            }
+            option.reasoning_effort = (effortMap?.[effort] ?? effort) as ReasoningEffort;
         }
+    } else if (style === 'qwen') {
+        delete option.reasoning_effort;
+        option.enable_thinking ??= effort !== 'none';
+    } else {
+        option.reasoning_effort = (effortMap?.[effort] ?? effort) as ReasoningEffort;
     }
 
     return option;

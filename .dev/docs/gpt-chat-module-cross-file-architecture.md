@@ -1,7 +1,7 @@
 ---
 name: GPT Chat Module Cross-File Architecture
 description: Cross-file call chains, implicit conventions, naming pitfalls, and design rationale for agents working on src/func/gpt/ — a wiki-map of vital knowledge not recoverable from single-file reads.
-updated: 2026-11-03
+updated: 2026-12-14
 scope:
   - /src/func/gpt/types.ts
   - /src/func/gpt/types-v2.ts
@@ -123,7 +123,9 @@ chat/ChatSession/use-openai-endpoints.ts: sendMessage()
 
 **协议回放数据（`extra`）**：`IMessage.extra` 只承载无法从 canonical 字段重建的原生数据。`content` 拥有可见正文，`tool_calls` 拥有名称与参数，`reasoning_content` 拥有思考文本，replay 不能覆盖这三者。`openai/replay-contract.ts` 是唯一的捕获、重建与失效入口：解析侧写窄记录（`v: 2` + `slots`），适配器用 `prepareClaudeReplayBlocks()` / `prepareGeminiReplayParts()` 重建，`protocol-extra.getCompatibleExtra()` 按协议 + model + provider.name 三重匹配决定是否回放。任何写回答正文的路径都必须调用 `stripReplayMetadata()`，否则旧回放会顶掉编辑后的正文；当前入口共 4 个（末条编辑、工具轮末条编辑、工具轮中间条编辑、添加消息版本）。无 `v` 的旧全量 `extra` 只读原样回放，不重新解释；窄记录表达不了的情况（多正文段、未知字段携带正文或参数）写侧不写 replay，回落 canonical 转换。
 
-**Claude/Gemini 的 thinking 参数现状**：两个协议的 `buildXxxPayload` 都将 unknown keys 透传（`knownKeys` set 之外的字段直接 `payload[key] = value`）。这意味着如果用户在 customOptions 里手写 Claude 的 `thinking` 对象，它会被透传——但没有任何结构化处理，完全靠用户手动填 JSON。
+**Claude/Gemini 思考参数**：会话开关控制是否自动生成思考参数，不会删除 `customOptions` 中手写的原生 JSON。Native builder 将档位转换为协议字段；用户写了完整的 Claude `thinking.type` 或 Gemini `thinkingConfig` 的档位/预算时，以显式配置为准。局部扩展可覆盖相应的自动值。
+
+Claude 中，如果显式 `thinking.type` 覆盖了 adaptive 模式，插件不补 `output_config.effort`，但保留用户手写的值。修改优先级前，查看 `src/func/gpt/openai/claude-complete.ts` 的 `buildClaudePayload()` 和 `src/func/gpt/openai/gemini-complete.ts` 的 `buildGeminiPayload()`。
 
 ---
 

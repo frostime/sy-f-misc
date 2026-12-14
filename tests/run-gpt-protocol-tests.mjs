@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { basename, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const runNodeTest = (files) =>
@@ -24,6 +24,8 @@ const require = createRequire(import.meta.url);
 const { build } = createRequire(import.meta.resolve('vite'))('esbuild');
 const outdir = resolve('tmp/gpt-protocol-transport-tests');
 const hostFixture = resolve('tests/fixtures/gpt-protocol-host.ts');
+// Use the SDK's actual pure merge implementation without loading its SiYuan UI entry.
+const kitsUtils = resolve(dirname(require.resolve('@frostime/siyuan-plugin-kits')), 'settings/utils.mjs');
 const entryPoints = ['tests/gpt-protocol-transport.test.ts', 'tests/gpt-protocol-native.test.ts', 'tests/gpt-protocol-replay.test.ts'];
 await mkdir(outdir, { recursive: true });
 await build({
@@ -38,6 +40,7 @@ await build({
         name: 'gpt-protocol-host-boundaries',
         setup(build) {
             build.onResolve({ filter: /^(siyuan|\.\.\/MessageLogger|\.\.\/setting|\.\.\/model\/store)$/ }, () => ({ path: hostFixture }));
+            build.onResolve({ filter: /^@frostime\/siyuan-plugin-kits$/ }, () => ({ path: kitsUtils }));
         },
     }],
     logLevel: 'warning',

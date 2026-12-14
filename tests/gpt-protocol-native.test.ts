@@ -4,6 +4,7 @@ import { complete } from '../src/func/gpt/openai/complete';
 import { executeToolChain } from '../src/func/gpt/tools/toolchain';
 import type { ToolExecutor } from '../src/func/gpt/tools/executor';
 import { toolChainToCompletion } from '../src/func/gpt/chat/ChatSession/tool-chain-result';
+import { createModelConfig } from '../src/func/gpt/model/preset';
 import { syntheticModel, mockFetch, restoreFetch, fetchCalls, jsonResponse, sseResponse } from './fixtures/gpt-protocol-host';
 
 afterEach(restoreFetch);
@@ -23,6 +24,212 @@ const initialReply = (protocol: LLMProviderProtocol) => protocol === 'openai'
         : { candidates: [{ content: { parts: [{ functionCall: { name: 'lookup', args: { q: 'test' } } }] }, finishReason: 'STOP' }] };
 
 const memoryExecutor = (execute: () => unknown) => ({ execute }) as unknown as ToolExecutor;
+
+type ThinkingConfig = NonNullable<ILLMOptionCompat['thinking']>;
+
+const successfulReply = (protocol: LLMProviderProtocol) => jsonResponse(protocol === 'claude'
+    ? { content: [{ type: 'text', text: 'done' }] }
+    : protocol === 'gemini'
+        ? { candidates: [{ content: { parts: [{ text: 'done' }] } }] }
+        : { choices: [{ message: { content: 'done' } }] });
+
+const sendStringEffort = async (
+    protocol: LLMProviderProtocol,
+    effort: ReasoningEffort,
+    thinking: ThinkingConfig,
+    modelName?: string,
+) => {
+    const model = syntheticModel(protocol, {
+        ...(modelName ? { model: modelName } : {}),
+        config: { options: { compat: { thinking } } },
+    });
+    const option = { reasoning_effort: effort };
+    const optionBefore = structuredClone(option);
+    const configBefore = structuredClone(model.config);
+    mockFetch(successfulReply(protocol));
+    const result = await complete('hello', { model, stream: false, option });
+    assert.equal(result.ok, true, `${protocol}/${effort}`);
+    assert.deepEqual(option, optionBefore, `${protocol}/${effort}: input option mutated`);
+    assert.deepEqual(model.config, configBefore, `${protocol}/${effort}: model config mutated`);
+    return fetchCalls[0].body;
+};
+
+const sendNativeOption = async (
+    protocol: LLMProviderProtocol,
+    thinking: ThinkingConfig,
+    option: Record<string, any>,
+    toggles?: Partial<Record<keyof IChatCompleteOption, boolean>>,
+) => {
+    const model = syntheticModel(protocol, { config: { options: { compat: { thinking } } } });
+    mockFetch(successfulReply(protocol));
+    const result = await complete('hello', { model, stream: false, option: option as IChatCompleteOption, toggles });
+    assert.equal(result.ok, true, protocol);
+    return fetchCalls[0].body;
+};
+
+test('string efforts reach each native request verbatim without supportedEfforts clamping', async () => {
+    const openaiNone = await sendStringEffort('openai', 'none', { enabled: true, supportedEfforts: ['low', 'high'] });
+    assert.equal(openaiNone.reasoning_effort, 'none');
+    const openaiOutOfMenu = await sendStringEffort('openai', 'medium', { enabled: true, supportedEfforts: ['low', 'high'] });
+    assert.equal(openaiOutOfMenu.reasoning_effort, 'medium');
+
+    const claudeMinimal = await sendStringEffort('claude', 'minimal', { enabled: true, claudeMode: 'adaptive', supportedEfforts: ['low', 'high'] });
+    assert.equal(claudeMinimal.output_config?.effort, 'minimal');
+    const claudeNone = await sendStringEffort('claude', 'none', { enabled: true, claudeMode: 'adaptive', supportedEfforts: ['low', 'high'] });
+    assert.equal(claudeNone.output_config?.effort, 'none');
+
+    const geminiXhigh = await sendStringEffort('gemini', 'xhigh', { enabled: true, supportedEfforts: ['low', 'high'] }, 'gemini-unknown-relay');
+    assert.equal(geminiXhigh.generationConfig?.thinkingConfig?.thinkingLevel, 'xhigh');
+    const geminiNone = await sendStringEffort('gemini', 'none', { enabled: true, supportedEfforts: ['low', 'high'] }, 'gemini-unknown-relay');
+    assert.equal(geminiNone.generationConfig?.thinkingConfig?.thinkingLevel, 'none');
+});
+
+test('explicit effortMap changes native values, including none, and leaves unmapped values alone', async () => {
+    const openaiMappedNone = await sendStringEffort('openai', 'none', { enabled: true, effortMap: { none: 'high' } });
+    assert.equal(openaiMappedNone.reasoning_effort, 'high');
+    const openaiUnmapped = await sendStringEffort('openai', 'medium', { enabled: true, effortMap: { high: 'max' } });
+    assert.equal(openaiUnmapped.reasoning_effort, 'medium');
+
+    const claudeMappedNone = await sendStringEffort('claude', 'none', { enabled: true, claudeMode: 'adaptive', effortMap: { none: 'minimal' } });
+    assert.equal(claudeMappedNone.output_config?.effort, 'minimal');
+    const claudeUnmapped = await sendStringEffort('claude', 'high', { enabled: true, claudeMode: 'adaptive', effortMap: { none: 'minimal' } });
+    assert.equal(claudeUnmapped.output_config?.effort, 'high');
+
+    const geminiMapped = await sendStringEffort('gemini', 'high', { enabled: true, effortMap: { high: 'low' } });
+    assert.equal(geminiMapped.generationConfig?.thinkingConfig?.thinkingLevel, 'low');
+    const geminiUnmapped = await sendStringEffort('gemini', 'xhigh', { enabled: true, effortMap: { high: 'low' } });
+    assert.equal(geminiUnmapped.generationConfig?.thinkingConfig?.thinkingLevel, 'xhigh');
+});
+
+test('disabling effort sending removes automatic thinking fields for every OpenAI-compatible style', async () => {
+    for (const style of ['openai', 'deepseek', 'qwen'] as const) {
+        const model = syntheticModel('openai', { config: { options: { compat: { thinking: { enabled: true, thinkingStyle: style } } } } });
+        mockFetch(jsonResponse({ choices: [{ message: { content: 'done' } }] }));
+        const result = await complete('hello', {
+            model, stream: false, option: { reasoning_effort: 'high' }, toggles: { reasoning_effort: false },
+        });
+        assert.equal(result.ok, true, style);
+        const body = fetchCalls[0].body;
+        assert.equal('reasoning_effort' in body, false, `${style}: reasoning_effort`);
+        assert.equal('thinking' in body, false, `${style}: thinking`);
+        assert.equal('enable_thinking' in body, false, `${style}: enable_thinking`);
+    }
+});
+
+test('a missing effort does not turn on automatic boolean thinking fields', async () => {
+    for (const style of ['deepseek', 'qwen'] as const) {
+        const model = syntheticModel('openai', { config: { options: { compat: { thinking: { enabled: true, thinkingStyle: style } } } } });
+        mockFetch(jsonResponse({ choices: [{ message: { content: 'done' } }] }));
+        const result = await complete('hello', { model, stream: false, option: {} });
+        assert.equal(result.ok, true, style);
+        const body = fetchCalls[0].body;
+        assert.equal('thinking' in body, false, `${style}: thinking`);
+        assert.equal('enable_thinking' in body, false, `${style}: enable_thinking`);
+        assert.equal('reasoning_effort' in body, false, `${style}: reasoning_effort`);
+    }
+});
+
+test('hand-written OpenAI-compatible native fields survive an automatic-send opt-out', async () => {
+    const deepseekThinking = { type: 'enabled', custom: 'keep' };
+    const deepseek = await sendNativeOption('openai', { enabled: true, thinkingStyle: 'deepseek' }, {
+        reasoning_effort: 'high', thinking: deepseekThinking,
+    }, { reasoning_effort: false });
+    assert.deepEqual(deepseek.thinking, deepseekThinking);
+    assert.equal('reasoning_effort' in deepseek, false);
+
+    const qwen = await sendNativeOption('openai', { enabled: true, thinkingStyle: 'qwen' }, {
+        reasoning_effort: 'high', enable_thinking: true,
+    }, { reasoning_effort: false });
+    assert.equal(qwen.enable_thinking, true);
+});
+
+test('native summary defaults to includeThoughts and honors an explicit false', async () => {
+    const geminiDefault = await sendStringEffort('gemini', 'high', { enabled: true });
+    assert.deepEqual(geminiDefault.generationConfig.thinkingConfig, { thinkingLevel: 'high', includeThoughts: true });
+    const claudeDefault = await sendStringEffort('claude', 'high', { enabled: true, claudeMode: 'adaptive' });
+    assert.deepEqual(claudeDefault.thinking, { type: 'adaptive', display: 'summarized' });
+    assert.equal(claudeDefault.output_config?.effort, 'high');
+
+    const geminiWithoutThoughts = await sendStringEffort('gemini', 'high', { enabled: true, includeThoughts: false });
+    assert.deepEqual(geminiWithoutThoughts.generationConfig.thinkingConfig, { thinkingLevel: 'high', includeThoughts: false });
+    const claudeWithoutThoughts = await sendStringEffort('claude', 'high', { enabled: true, claudeMode: 'adaptive', includeThoughts: false });
+    assert.deepEqual(claudeWithoutThoughts.thinking, { type: 'adaptive', display: 'omitted' });
+
+    for (const protocol of ['claude', 'gemini'] as const) {
+        const model = syntheticModel(protocol, { config: { options: { compat: { thinking: { enabled: true, claudeMode: 'adaptive' } } } } });
+        mockFetch(successfulReply(protocol));
+        const result = await complete('hello', {
+            model, stream: false, option: { reasoning_effort: 'high' }, toggles: { reasoning_effort: false },
+        });
+        assert.equal(result.ok, true, protocol);
+        const body = fetchCalls[0].body;
+        assert.equal('thinking' in body, false, `${protocol}: thinking`);
+        assert.equal(body.output_config?.effort, undefined, `${protocol}: effort`);
+        assert.equal(body.generationConfig?.thinkingConfig, undefined, `${protocol}: thinkingConfig`);
+    }
+});
+
+test('Claude explicit thinking mode does not inherit effort from a different configured mode', async () => {
+    const config = { enabled: true, claudeMode: 'adaptive' } as const;
+    const thinking = { type: 'enabled', budget_tokens: 2048, display: 'omitted' };
+    const option = { reasoning_effort: 'high', thinking };
+    const body = await sendNativeOption('claude', config, option);
+    assert.deepEqual(body.thinking, thinking);
+    assert.equal(body.output_config?.effort, undefined);
+
+    const outputConfig = { effort: 'low', custom_field: 'keep' };
+    const withExplicitEffort = await sendNativeOption('claude', config, { ...option, output_config: outputConfig });
+    assert.deepEqual(withExplicitEffort.output_config, outputConfig);
+
+    const sameMode = await sendNativeOption('claude', config, { ...option, thinking: { type: 'adaptive' } });
+    assert.equal(sameMode.output_config?.effort, 'high');
+});
+
+test('Gemini explicit thinking modes own their whole block', async () => {
+    const geminiLevel = await sendNativeOption('gemini', { enabled: true }, {
+        reasoning_effort: 'high', generationConfig: { thinkingConfig: { thinkingLevel: 'low' } },
+    });
+    assert.deepEqual(geminiLevel.generationConfig.thinkingConfig, { thinkingLevel: 'low' });
+
+    const geminiBudget = await sendNativeOption('gemini', { enabled: true }, {
+        reasoning_effort: 'high', generationConfig: { thinkingConfig: { thinkingBudget: 4096 } },
+    });
+    assert.deepEqual(geminiBudget.generationConfig.thinkingConfig, { thinkingBudget: 4096 });
+});
+
+test('partial native extensions merge without overriding explicit fields', async () => {
+    const claude = await sendNativeOption('claude', { enabled: true, claudeMode: 'adaptive' }, {
+        reasoning_effort: 'high',
+        thinking: { display: 'omitted' },
+        output_config: { effort: 'low', custom_field: 'keep' },
+    });
+    assert.deepEqual(claude.thinking, { type: 'adaptive', display: 'omitted' });
+    assert.deepEqual(claude.output_config, { effort: 'low', custom_field: 'keep' });
+
+    const gemini = await sendNativeOption('gemini', { enabled: true }, {
+        reasoning_effort: 'high',
+        generationConfig: { temperature: 0.3, topK: 7, thinkingConfig: { includeThoughts: false } },
+    });
+    assert.deepEqual(gemini.generationConfig, {
+        temperature: 0.3, topK: 7, thinkingConfig: { thinkingLevel: 'high', includeThoughts: false },
+    });
+});
+
+test('disabling automatic sending preserves hand-written native JSON', async () => {
+    const claudeThinking = { type: 'enabled', budget_tokens: 2048, display: 'omitted' };
+    const claudeOutputConfig = { effort: 'low', custom_field: 'keep' };
+    const claude = await sendNativeOption('claude', { enabled: true, claudeMode: 'adaptive' }, {
+        reasoning_effort: 'high', thinking: claudeThinking, output_config: claudeOutputConfig,
+    }, { reasoning_effort: false });
+    assert.deepEqual(claude.thinking, claudeThinking);
+    assert.deepEqual(claude.output_config, claudeOutputConfig);
+
+    const geminiConfig = { temperature: 0.3, thinkingConfig: { thinkingLevel: 'low', thinkingBudget: 2048, includeThoughts: true } };
+    const gemini = await sendNativeOption('gemini', { enabled: true }, {
+        reasoning_effort: 'high', generationConfig: geminiConfig,
+    }, { reasoning_effort: false });
+    assert.deepEqual(gemini.generationConfig, geminiConfig);
+});
 
 test('native adapters send complete JSON Schema, including referenced definitions and root constraints', async () => {
     const schema = {
@@ -58,13 +265,68 @@ test('Claude rejects contradictory manual thinking limits before fetch, but resp
     const valid = await complete('hello', { model, option: { reasoning_effort: 'medium', max_tokens: 16384 } });
     assert.equal(valid.ok, true);
     assert.equal(fetchCalls[0].body.max_tokens, 16384);
-    assert.deepEqual(fetchCalls[0].body.thinking, { type: 'enabled', budget_tokens: 8192 });
+    assert.deepEqual(fetchCalls[0].body.thinking, { type: 'enabled', budget_tokens: 8192, display: 'summarized' });
     model.provider.customHeaders = { 'Anthropic-Beta': 'other-beta, interleaved-thinking-2025-05-14' };
     mockFetch(jsonResponse({ content: [{ type: 'text', text: 'done' }] }));
     const interleaved = await complete('hello', { model, option: { reasoning_effort: 'medium' } });
     assert.equal(interleaved.ok, true);
     assert.equal(fetchCalls[0].body.max_tokens, 4096);
     assert.equal(fetchCalls[0].body.thinking.budget_tokens, 8192);
+});
+
+test('Claude manual-budget does not invent a thinking budget for none', async () => {
+    const model = syntheticModel('claude', { config: { options: { compat: { thinking: { enabled: true, claudeMode: 'manual-budget' } } } } });
+    mockFetch(jsonResponse({ content: [{ type: 'text', text: 'done' }] }));
+    const result = await complete('hello', { model, stream: false, option: { reasoning_effort: 'none' } });
+    assert.equal(result.ok, true);
+    assert.equal(fetchCalls[0].body.thinking, undefined);
+    assert.equal(fetchCalls[0].body.output_config, undefined);
+});
+
+test('DeepSeek and Qwen keep their explicit boolean translations', async () => {
+    const deepseekHigh = await sendStringEffort('openai', 'high', { enabled: true, thinkingStyle: 'deepseek' });
+    assert.deepEqual(deepseekHigh.thinking, { type: 'enabled' });
+    assert.equal(deepseekHigh.reasoning_effort, 'high');
+    const deepseekNone = await sendStringEffort('openai', 'none', { enabled: true, thinkingStyle: 'deepseek' });
+    assert.deepEqual(deepseekNone.thinking, { type: 'disabled' });
+    assert.equal(deepseekNone.reasoning_effort, undefined);
+
+    const qwenHigh = await sendStringEffort('openai', 'high', { enabled: true, thinkingStyle: 'qwen' });
+    assert.equal(qwenHigh.enable_thinking, true);
+    assert.equal(qwenHigh.reasoning_effort, undefined);
+    const qwenNone = await sendStringEffort('openai', 'none', { enabled: true, thinkingStyle: 'qwen' });
+    assert.equal(qwenNone.enable_thinking, false);
+});
+
+test('provider effort errors are returned once and opting out lets the same request succeed', async () => {
+    const model = syntheticModel('openai', { config: { options: { compat: { thinking: { enabled: true } } } } });
+    const providerMessage = "Unsupported value: 'xhigh' is not supported with this model.";
+    mockFetch(jsonResponse({ error: { message: providerMessage } }, 400, 'Bad Request'));
+    const option = { reasoning_effort: 'xhigh' as ReasoningEffort };
+    const failed = await complete('hello', { model, stream: false, option });
+    assert.equal(failed.ok, false);
+    assert.match(failed.content, /Unsupported value: 'xhigh' is not supported with this model\./);
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0].body.reasoning_effort, 'xhigh');
+
+    mockFetch(jsonResponse({ choices: [{ message: { content: 'done' } }] }));
+    const succeeded = await complete('hello', {
+        model, stream: false, option, toggles: { reasoning_effort: false },
+    });
+    assert.equal(succeeded.ok, true);
+    assert.equal(fetchCalls.length, 1);
+    assert.equal('reasoning_effort' in fetchCalls[0].body, false);
+    assert.equal('thinking' in fetchCalls[0].body, false);
+});
+
+test('a concrete Claude preset reaches native thinking through createModelConfig', async () => {
+    const config = createModelConfig('claude-opus-5.5');
+    const model = syntheticModel('claude', { model: 'claude-opus-5.5', config });
+    mockFetch(successfulReply('claude'));
+    const result = await complete('hello', { model, stream: false, option: { reasoning_effort: 'high' } });
+    assert.equal(result.ok, true);
+    assert.equal(fetchCalls[0].body.output_config?.effort, 'high');
+    assert.deepEqual(fetchCalls[0].body.thinking, { type: 'adaptive', display: 'summarized' });
 });
 
 test('each protocol preserves executed tool facts when the real continuation request fails', async () => {

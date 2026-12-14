@@ -156,51 +156,39 @@ const buildClaudePayload = (
         payload[key] = value;
     });
 
-    // Claude thinking 参数注入
-    const compat = model?.config?.options?.compat;
-    if (compat?.thinking?.enabled) {
-        const effort = option.reasoning_effort as ReasoningEffort | undefined;
-        const claudeMode = compat.thinking.claudeMode ?? 'adaptive';
-        const clearClaudeEffort = () => {
-            if (!payload.output_config || typeof payload.output_config !== 'object') return;
-            const { effort: _effort, ...rest } = payload.output_config;
-            if (Object.keys(rest).length > 0) {
-                payload.output_config = rest;
-            } else {
-                delete payload.output_config;
+    const thinking = model.config?.options?.compat?.thinking;
+    const effort = option.reasoning_effort as ReasoningEffort | undefined;
+    const manualBudget = thinking?.claudeMode === 'manual-budget';
+    // 预算模式保留 none 的停用语义；adaptive 的 none 是用户选择的字符串档位。
+    if (thinking?.enabled && effort && !(manualBudget && effort === 'none')) {
+        const display = thinking.includeThoughts === false ? 'omitted' : 'summarized';
+        const automaticThinking = manualBudget
+            ? { type: 'enabled', budget_tokens: thinking.budgetMap?.[effort] ?? DEFAULT_THINKING_BUDGETS[effort] ?? 8192, display }
+            : { type: 'adaptive', display };
+
+        // 显式 type 拥有整块模式，避免把自动预算/摘要混进用户选择的另一模式。
+        payload.thinking = payload.thinking?.type
+            ? payload.thinking
+            : { ...automaticThinking, ...payload.thinking };
+        if (manualBudget) {
+            const budget = payload.thinking.budget_tokens;
+            const betaHeader = Object.entries(model.provider?.customHeaders || {})
+                .find(([key]) => key.toLowerCase() === 'anthropic-beta')?.[1] || '';
+            const interleavedThinking = betaHeader.split(',').some(value => value.trim() === 'interleaved-thinking-2025-05-14');
+            if (payload.thinking.type === 'enabled' && !interleavedThinking && budget >= payload.max_tokens) {
+                throw new Error(`Claude thinking budget_tokens (${budget}) must be less than max_tokens (${payload.max_tokens}). Increase the output limit or lower the thinking budget.`);
             }
-        };
-
-        if (effort && effort !== 'none') {
-            const claudeEffort = compat.thinking.effortMap?.[effort]
-                ?? (effort === 'minimal' ? 'low' : effort);
-
-            if (claudeMode === 'manual-budget') {
-                const budget = compat.thinking.budgetMap?.[effort] ?? DEFAULT_THINKING_BUDGETS[effort] ?? 8192;
-                const betaHeader = Object.entries(model.provider?.customHeaders || {})
-                    .find(([key]) => key.toLowerCase() === 'anthropic-beta')?.[1] || '';
-                const interleavedThinking = betaHeader.split(',').some(value => value.trim() === 'interleaved-thinking-2025-05-14');
-                if (!interleavedThinking && budget >= payload.max_tokens) {
-                    throw new Error(`Claude thinking budget_tokens (${budget}) must be less than max_tokens (${payload.max_tokens}). Increase the output limit or lower the thinking budget.`);
-                }
-                payload.thinking = { type: 'enabled', budget_tokens: budget };
-                clearClaudeEffort();
-            } else {
-                payload.output_config = {
-                    ...(payload.output_config ?? {}),
-                    effort: claudeEffort,
-                };
-                payload.thinking = { type: 'adaptive' };
-            }
-
-            // Claude thinking 开启时 temperature/top_p 不再发送
-            delete payload.temperature;
-            delete payload.top_p;
-        } else {
-            // 未启用 reasoning 时，省略 thinking/effort 字段，保留其他 output_config 配置
-            delete payload.thinking;
-            clearClaudeEffort();
+        } else if (payload.thinking.type === 'adaptive') {
+            // 只有最终模式仍为 adaptive，才从会话档位生成 effort。
+            payload.output_config = {
+                effort: thinking.effortMap?.[effort] ?? effort,
+                ...payload.output_config,
+            };
         }
+
+        // 沿用 thinking 请求不发送采样参数的约定。
+        delete payload.temperature;
+        delete payload.top_p;
     }
 
     return payload;
