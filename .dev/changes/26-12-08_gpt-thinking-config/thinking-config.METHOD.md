@@ -55,7 +55,7 @@
 
 `src/func/gpt/chat/ChatSession/use-openai-endpoints.ts` 的 `buildChatOption()` 将 customOptions 作为高优先级配置合并。随后 Native builder 会透传未知字段，再重建 thinking；现状可丢掉手写的 display。不能只改上游合并而误以为问题已解决。
 
-沿用上游显式 JSON 高优先级约定。局部扩展合入自动字段，同名字段由显式值覆盖。若用户已给出完整原生控制模式（Claude thinking.type，或 Gemini thinkingConfig.thinkingLevel/thinkingBudget），整块以显式配置为准，不混入另一模式的预算、档位或摘要默认值。Claude output_config 逐字段保留显式值。关闭发送只停止自动注入，不删除手写原生 JSON。由生产链测试覆盖碰撞，不新增通用合并框架。
+沿用上游显式 JSON 高优先级约定。局部扩展合入自动字段，同名字段由显式值覆盖。若用户已给出完整原生控制模式（Claude thinking.type，或 Gemini thinkingConfig.thinkingLevel/thinkingBudget），整块以显式配置为准，不混入另一模式的预算、档位或摘要默认值。Claude 仅在配置模式和最终发送的 `thinking.type` 都是 adaptive 时自动补 `output_config.effort`；用户手写的 `output_config` 字段始终保留。关闭发送只停止自动注入，不删除手写原生 JSON。由生产链测试覆盖碰撞，不新增通用合并框架。
 
 ### 预算/布尔模式
 

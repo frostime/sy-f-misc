@@ -227,23 +227,6 @@ const ModelConfigPanel: Component<{
         const style = thinking.thinkingStyle ?? 'openai';
         const supported = getSupportedEfforts();
         const supportedText = supported.length ? supported.join(', ') : '不限制（菜单显示全部档位）';
-        const mapExample = protocol === 'claude'
-            ? '`xhigh -> max`'
-            : '`max -> max` / `xhigh -> max`';
-
-        const mappingHelp = (() => {
-            if (mode === 'budget-map') {
-                return '- 数字输入：`budgetMap`，把标准 effort 映射成 thinking token budget。留空使用内置默认值。';
-            }
-            if (mode === 'qwen-switch') {
-                return '- Qwen 风格不读取 `effortMap`；所选档位只决定 `enable_thinking` 的布尔值。';
-            }
-            if (mode === 'deepseek-map') {
-                return `- 字符串输入：\`effortMap\`，把标准 effort 映射成 API 原生字符串。留空表示直接使用 effort 名称。例如 ${mapExample}。\`none\` 是 DeepSeek 的关闭开关，不使用此映射。`;
-            }
-            return `- 字符串输入：\`effortMap\`，把标准 effort 映射成 API 原生字符串。留空表示直接使用 effort 名称，\`none\` 也可以填写。例如 ${mapExample}。`;
-        })();
-
         const sendBehavior = (() => {
             if (protocol === 'claude' && mode === 'claude-adaptive') {
                 return `
@@ -266,6 +249,8 @@ const ModelConfigPanel: Component<{
 - 关闭发送 → 不自动生成 \`thinking\` 和 \`output_config.effort\`；会话保存的 effort 不变
 
 开启“返回思考摘要”时附带 \`thinking.display = "summarized"\`，关闭时为 \`"omitted"\`；它只影响摘要返回，不改变所选强度。
+
+如果通过“强制覆盖的参数”指定了非 adaptive 的 \`thinking.type\`，插件不会自动补 \`output_config.effort\`，但会保留用户显式填写的值。
 `;
             }
             if (protocol === 'claude' && mode === 'budget-map') {
@@ -310,7 +295,7 @@ const ModelConfigPanel: Component<{
 
 旧 Gemini、未知型号或中转别名可能不接受 \`thinkingLevel\`；插件不按型号拦截。被拒绝时，可在会话设置或快捷菜单选择“不设置”来停止发送思考参数。关闭发送后不会自动生成 \`thinkingConfig\`。
 
-旧 \`budgetMap\` 保留在配置中，但不再用于 Gemini Native 请求；现在使用上方字符串映射。
+旧 \`budgetMap\` 保留在配置中，但不再用于 Gemini Native 请求；如需转换档位名，请填写字符串映射。
 `;
             }
             if (style === 'qwen') {
@@ -381,10 +366,6 @@ Qwen 风格不发送 \`reasoning_effort\`，用布尔开关表达是否思考：
 - 有勾选项：菜单只显示这些档位。
 - 全部取消勾选：存储为空，表示不限制，菜单显示所有档位。
 - 会话保存的 effort 不在勾选范围时：设置界面仍显示原值，发送也按原值或显式映射执行，不会自动换成别的档位。
-
-## 右侧输入
-
-${mappingHelp}
 
 ${sendBehavior}
 `
@@ -665,7 +646,7 @@ ${sendBehavior}
                     {/* ── 参数兼容 ── */}
                     <Form.Wrap
                         title="启用 Reasoning"
-                        description="该模型是否支持 reasoning / thinking 参数"
+                        description="让插件按所选模式发送思考参数。关闭时不自动生成思考参数。"
                     >
                         <Form.Input
                             type="checkbox"

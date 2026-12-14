@@ -178,7 +178,8 @@ const buildClaudePayload = (
             if (payload.thinking.type === 'enabled' && !interleavedThinking && budget >= payload.max_tokens) {
                 throw new Error(`Claude thinking budget_tokens (${budget}) must be less than max_tokens (${payload.max_tokens}). Increase the output limit or lower the thinking budget.`);
             }
-        } else {
+        } else if (payload.thinking.type === 'adaptive') {
+            // 只有最终模式仍为 adaptive，才从会话档位生成 effort。
             payload.output_config = {
                 effort: thinking.effortMap?.[effort] ?? effort,
                 ...payload.output_config,

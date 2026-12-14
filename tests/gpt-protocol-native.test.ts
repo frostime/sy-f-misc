@@ -169,15 +169,23 @@ test('native summary defaults to includeThoughts and honors an explicit false', 
     }
 });
 
-test('explicit native thinking modes own their whole block', async () => {
-    const claudeThinking = { type: 'enabled', budget_tokens: 2048, display: 'omitted' };
-    const claude = await sendNativeOption('claude', { enabled: true, claudeMode: 'adaptive' }, {
-        reasoning_effort: 'high', thinking: claudeThinking,
-    });
-    assert.deepEqual(claude.thinking, claudeThinking);
-    // thinking 整块由用户拥有；Provider 仍按 adaptive 选择输出自动 effort。
-    assert.equal(claude.output_config?.effort, 'high');
+test('Claude explicit thinking mode does not inherit effort from a different configured mode', async () => {
+    const config = { enabled: true, claudeMode: 'adaptive' } as const;
+    const thinking = { type: 'enabled', budget_tokens: 2048, display: 'omitted' };
+    const option = { reasoning_effort: 'high', thinking };
+    const body = await sendNativeOption('claude', config, option);
+    assert.deepEqual(body.thinking, thinking);
+    assert.equal(body.output_config?.effort, undefined);
 
+    const outputConfig = { effort: 'low', custom_field: 'keep' };
+    const withExplicitEffort = await sendNativeOption('claude', config, { ...option, output_config: outputConfig });
+    assert.deepEqual(withExplicitEffort.output_config, outputConfig);
+
+    const sameMode = await sendNativeOption('claude', config, { ...option, thinking: { type: 'adaptive' } });
+    assert.equal(sameMode.output_config?.effort, 'high');
+});
+
+test('Gemini explicit thinking modes own their whole block', async () => {
     const geminiLevel = await sendNativeOption('gemini', { enabled: true }, {
         reasoning_effort: 'high', generationConfig: { thinkingConfig: { thinkingLevel: 'low' } },
     });

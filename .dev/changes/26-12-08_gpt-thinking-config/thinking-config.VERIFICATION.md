@@ -45,7 +45,9 @@ Stage 0 的实际变化：
 2. Provider 内模式说明/编辑分派点较多：确认局限于原有编辑面板，服务于真实模式差异。本轮不为此新增描述对象框架或跨模块抽象。
 3. 显式 bool 不能回到“缺省”：当前 true 与缺省等价，没有行为缺陷，不增加三态控件。
 
-独立审查已复核两处 budgetMap 提示：均为纯展示，未改变 checkbox/菜单行为，也无新状态或配置写入。最终结论仍为 Ready to merge，无 Blocker/Major；宿主和真实 API 验收仍未完成。
+独立审查已复核两处 budgetMap 提示：均为纯展示，未改变 checkbox/菜单行为，也无新状态或配置写入。
+
+后续审查发现：Claude 显式 `thinking.type` 改为预算模式后，仍会收到 adaptive 自动生成的 effort。已修正：显式模式不同则不补 effort；手写 `output_config` 仍保留；显式 adaptive 不受影响。回归测试在修复前捕获到多余的 `effort: "high"`，修复后协议测试 133/133、发布构建通过（`tmp/thinking-override-{red,green,build}.log`）。宿主和真实 API 验收仍未完成。
 
 ## 尚未验证：真实服务商与思源宿主
 
