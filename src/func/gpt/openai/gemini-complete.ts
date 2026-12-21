@@ -194,6 +194,13 @@ const buildGeminiPayload = (
     Object.entries(option || {}).forEach(([key, value]) => {
         if (knownKeys.has(key)) return;
         if (value === undefined || value === null || value === '') return;
+        if (key === 'generationConfig' && typeof value === 'object' && !Array.isArray(value)) {
+            payload.generationConfig = {
+                ...payload.generationConfig,
+                ...value,
+            };
+            return;
+        }
         payload[key] = value;
     });
 

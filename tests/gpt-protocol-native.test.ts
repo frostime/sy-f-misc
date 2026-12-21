@@ -329,6 +329,104 @@ test('a concrete Claude preset reaches native thinking through createModelConfig
     assert.deepEqual(fetchCalls[0].body.thinking, { type: 'adaptive', display: 'summarized' });
 });
 
+test('OpenAI explicit compat.thinking.enabled=false overrides legacy capabilities.reasoningEffort', async () => {
+    const legacyCaps = { tools: true, streaming: true, reasoningEffort: true };
+
+    const disabledModel = syntheticModel('openai', {
+        config: { capabilities: legacyCaps, options: { compat: { thinking: { enabled: false } } } },
+    });
+    mockFetch(successfulReply('openai'));
+    const disabledRes = await complete('hello', {
+        model: disabledModel,
+        stream: false,
+        option: { reasoning_effort: 'high', thinking: { custom: 'keep' } } as IChatCompleteOption,
+    });
+    assert.equal(disabledRes.ok, true);
+    assert.equal('reasoning_effort' in fetchCalls[0].body, false);
+    assert.deepEqual(fetchCalls[0].body.thinking, { custom: 'keep' });
+
+    const enabledModel = syntheticModel('openai', {
+        config: { capabilities: legacyCaps, options: { compat: { thinking: { enabled: true } } } },
+    });
+    mockFetch(successfulReply('openai'));
+    const enabledRes = await complete('hello', { model: enabledModel, stream: false, option: { reasoning_effort: 'high' } });
+    assert.equal(enabledRes.ok, true);
+    assert.equal(fetchCalls[0].body.reasoning_effort, 'high');
+
+    const fallbackModel = syntheticModel('openai', {
+        config: { capabilities: legacyCaps },
+    });
+    mockFetch(successfulReply('openai'));
+    const fallbackRes = await complete('hello', { model: fallbackModel, stream: false, option: { reasoning_effort: 'high' } });
+    assert.equal(fallbackRes.ok, true);
+    assert.equal(fetchCalls[0].body.reasoning_effort, 'high');
+
+    mockFetch(successfulReply('openai'));
+    const optedOutRes = await complete('hello', {
+        model: fallbackModel,
+        stream: false,
+        option: { reasoning_effort: 'high' },
+        toggles: { reasoning_effort: false },
+    });
+    assert.equal(optedOutRes.ok, true);
+    assert.equal('reasoning_effort' in fetchCalls[0].body, false);
+});
+
+test('Claude explicit thinking disabled keeps sampling parameters while active thinking strips them', async () => {
+    const disabledAdaptive = await sendNativeOption('claude', { enabled: true, claudeMode: 'adaptive' }, {
+        reasoning_effort: 'high',
+        temperature: 0.7,
+        top_p: 0.9,
+        thinking: { type: 'disabled' },
+    });
+    assert.deepEqual(disabledAdaptive.thinking, { type: 'disabled' });
+    assert.equal(disabledAdaptive.output_config?.effort, undefined);
+    assert.equal(disabledAdaptive.temperature, 0.7);
+    assert.equal(disabledAdaptive.top_p, 0.9);
+
+    const disabledManual = await sendNativeOption('claude', { enabled: true, claudeMode: 'manual-budget' }, {
+        reasoning_effort: 'high',
+        temperature: 0.7,
+        top_p: 0.9,
+        thinking: { type: 'disabled' },
+    });
+    assert.deepEqual(disabledManual.thinking, { type: 'disabled' });
+    assert.equal(disabledManual.temperature, 0.7);
+    assert.equal(disabledManual.top_p, 0.9);
+
+    const activeAdaptive = await sendNativeOption('claude', { enabled: true, claudeMode: 'adaptive' }, {
+        reasoning_effort: 'high',
+        temperature: 0.7,
+        top_p: 0.9,
+    });
+    assert.equal(activeAdaptive.thinking?.type, 'adaptive');
+    assert.equal('temperature' in activeAdaptive, false);
+    assert.equal('top_p' in activeAdaptive, false);
+});
+
+test('Gemini partial generationConfig extension preserves non-conflicting session sampling options', async () => {
+    const merged = await sendNativeOption('gemini', { enabled: true }, {
+        reasoning_effort: 'high',
+        temperature: 0.7,
+        max_tokens: 5000,
+        generationConfig: { thinkingConfig: { includeThoughts: false } },
+    });
+    assert.deepEqual(merged.generationConfig, {
+        temperature: 0.7,
+        maxOutputTokens: 5000,
+        thinkingConfig: { thinkingLevel: 'high', includeThoughts: false },
+    });
+
+    const overridden = await sendNativeOption('gemini', { enabled: true }, {
+        reasoning_effort: 'high',
+        temperature: 0.7,
+        max_tokens: 5000,
+        generationConfig: { temperature: 0.2, thinkingConfig: { includeThoughts: false } },
+    });
+    assert.equal(overridden.generationConfig.temperature, 0.2);
+    assert.equal(overridden.generationConfig.maxOutputTokens, 5000);
+});
+
 test('each protocol preserves executed tool facts when the real continuation request fails', async () => {
     for (const protocol of ['openai', 'claude', 'gemini'] as const) {
         const model = syntheticModel(protocol);

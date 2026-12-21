@@ -186,9 +186,11 @@ const buildClaudePayload = (
             };
         }
 
-        // 沿用 thinking 请求不发送采样参数的约定。
-        delete payload.temperature;
-        delete payload.top_p;
+        // 仅在最终请求实际启用 thinking 时移除采样参数；显式 disabled 时保留。
+        if (payload.thinking?.type !== 'disabled') {
+            delete payload.temperature;
+            delete payload.top_p;
+        }
     }
 
     return payload;

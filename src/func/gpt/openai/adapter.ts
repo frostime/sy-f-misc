@@ -211,9 +211,12 @@ export const adaptChatOptions = (target: {
 
         // Reasoning effort support (legacy fallback only)
         // 新系统优先走 options.compat.thinking.enabled；
-        // 只有没有 compat.thinking 配置时，才回退检查旧 capabilities.reasoningEffort。
-        const compatThinkingEnabled = config?.options?.compat?.thinking?.enabled === true;
-        if (!compatThinkingEnabled && config.capabilities.reasoningEffort !== true && chatOption.reasoning_effort) {
+        // 只有未显式设置 compat.thinking.enabled 时，才回退检查旧 capabilities.reasoningEffort。
+        const explicitThinkingEnabled = config?.options?.compat?.thinking?.enabled;
+        const thinkingAllowed = explicitThinkingEnabled !== undefined
+            ? explicitThinkingEnabled === true
+            : config.capabilities.reasoningEffort === true;
+        if (!thinkingAllowed && chatOption.reasoning_effort) {
             delete chatOption.reasoning_effort;
             disabledKeys.push('reasoning_effort');
         }

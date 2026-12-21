@@ -112,9 +112,10 @@ openBlock(blockId: string): void
 createDailynote(options: {
     notebookId: string;
     date?: Date;      // defaults to today
-    content?: string;  // defaults to ''
-}): Promise<string>   // returns new doc ID
+}): Promise<string | null>   // returns new or existing doc ID, or null on failure
 ```
+
+> The `content` option has been removed (passing `content` throws at runtime). To add custom content, create the daily note first and append blocks via `/api/block/appendBlock` after checking that a non-null doc ID was returned.
 
 ---
 

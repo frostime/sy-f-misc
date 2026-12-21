@@ -604,10 +604,14 @@
             btn.classList.add('is-loading'); // Bulma loading 状态
 
             try {
-                await window.pluginSdk.createDailynote({
+                const docId = await window.pluginSdk.createDailynote({
                     notebookId: nbId,
                     date: currentSelectedDate
                 });
+                if (!docId) {
+                    window.pluginSdk.showMessage("创建失败: 未能创建日记文档", "error");
+                    return;
+                }
 
                 // 刷新日历事件
                 calendar.refetchEvents();
