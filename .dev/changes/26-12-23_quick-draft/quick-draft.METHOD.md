@@ -35,13 +35,13 @@ scope:
 ## 2. 注册、平台与生命周期
 
 - `src/index.ts` 在 `registerPlugin(this)` 后立即调用 Quick Draft 的 `registerTab(this)`，早于首个 `await initSetting(this)`。
-- `registerTab` 只在 `desktop` / `desktop-window` 执行，按插件实例用 `WeakSet` 幂等，`plugin.addTab` 类型名仍为 `new-card-window`。
+- `registerTab` 只在 `desktop` / `desktop-window` 执行，按插件实例幂等，`plugin.addTab` 类型名仍为 `new-card-window`。
 - `Custom` 模型：`init(custom)` 归一化 `custom.data`，缺 `blockId` 显示错误；有效时挂载 Solid 视图。`destroy(this: Custom)` 清理对应实例。`Map<Custom, DraftRuntime>` 维护每实例状态。
 - `mountDraftView` 移除自有页签头 `item--unupdate`；`cleanupRuntime` 从 `custom.editors` 移除并销毁 Protyle。
-- `disposeTabs(plugin)` 在插件实际 `onunload` 中调用：先销毁实例，再移除仍挂载的自有页签，保留文档；清除插件注册记录。
-- `load(plugin)`：桌面/独立窗口置 `enabled=true`、`disabledByUser=false`；仅桌面主窗口注册命令 `openQuickDraftWindow` 与菜单 `QuickDraft`。`unload(plugin)`：置禁用并设置 `disabledByUser=true`，主窗口调用 `delCommand` 和 `unRegisterMenuTopMenu`。
+- `disposeTabs(plugin)` 在插件实际 `onunload` 中停止响应写入许可、释放视图，再用 `getAllTabs(自定义类型)` 找到并关闭自有页签。这也覆盖恢复后尚未激活的页签；文档不删。
+- `load(plugin)` 在桌面设置模块启用状态，仅桌面主窗口注册命令 `openQuickDraftWindow` 与菜单 `QuickDraft`。`unload(plugin)` 置禁用，主窗口调用 `delCommand` 和 `unRegisterMenuTopMenu`。
 - 不引入 `allowToUse`；模块和设置键始终在 `src/func/index.ts` 注册表中。
-- 操作栏始终随草稿视图渲染（不依赖独立窗口里模块 `load` 的时序），所以设置刚启用、配置尚未保存时新开的窗口也能显示完成和重命名按钮；`disabledByUser` 只在当前渲染器显式收到模块 `unload` 后阻止完成操作。
+- 操作栏独立于设置加载时序。主窗口读取当前启用状态；独立窗口在写入日记或删除前通过 `finish-permission.ts` 的同源 `BroadcastChannel` 向主窗口查询。设置刚变更还未落盘、宿主未广播存储变更时，也不使用独立窗口的旧配置。无法确认时保留草稿；仅关闭无需查询。
 
 ## 3. 完成并关闭
 
@@ -50,8 +50,8 @@ scope:
 `finishDraft(runtime)`：
 
 1. 检查 `busy/disposed`、编辑器 `ready` 且 Protyle 存在。若 `appendState !== 'none'`，按钮仅关闭页签并保留草稿，不再追加或删除。
-2. 获取互斥 `busy` 后按 `finishMode` 弹出确认（`discard` 提示删除；`append-keep` 提示 Markdown 复制不保留元数据；`reference` 提示写入引用；`keep` 无确认）。
-3. 确认后检查 `disabledByUser`、`disposed`、`isRuntimeOwned`（页签仍挂在父 Wnd 的 children 中）；`discard` 删除前再次检查。
+2. 置 `busy` 后按 `finishMode` 弹出确认（`discard` 提示删除；`append-keep` 提示 Markdown 复制不保留元数据；`reference` 提示写入引用；`keep` 无确认）。忙时在捕获阶段阻止 `dragstart`，防止宿主提前序列化尚未锁定的 `appendState`。
+3. 确认后检查 `isRuntimeOwned`（视图未销毁且页签仍挂在父 Wnd 中）。发出追加或删除请求前查询主窗口当前启用状态，回来后再次检查页签归属。
 4. 禁用 Protyle，检查 `isUploading()`；调用 `flushEditor`（若运行时没有 `flushPendingTransactions` 则报错保留）。
 5. `keep`：关页签保留文档。
 6. `discard`：`removeDocByID` 成功才关页签；失败提示，草稿不删。
@@ -61,9 +61,9 @@ scope:
    - `renderDailyNoteTemplate(template, payload)`：要求模板含 `${content}`，仅做字面 `split/join` 替换；其它 `${...}` 与 `{{...}}` 原样保留。
    - `/api/filetree/getPathByID` 取草稿当前 `notebook`。
    - 发送追加前先把 `data.appendState='unknown'`（同步进 `custom.data` 以跨页签移动保存）并更新信号；`/api/block/appendDailyNoteBlock` 传 `{notebook,dataType:'markdown',data}`。
-   - 响应 `code!==0` 时复位 `appendState='none'` 并报错（可重试）；`code===0` 后解析事务 `doOperations[0].id` 与 `parentID`。
-   - 未取得新块 ID/父 ID，或 `getBlockInfo(insertedId).rootID !== parentId`：保持 `appendState='unknown'`，提示检查日记并保留草稿，禁止再次追加。
-   - `reference` 模式再调 `/api/block/getBlockDOM`，要求 `data-type="block-ref"` 且 DOM 含草稿 ID，防止模板把引用包进代码块/未形成真实引用。
+   - 响应 `code!==0` 时复位 `appendState='none'` 并报错（可重试）；`code===0` 后从 `insert` 操作读取首块 ID、日记 ID 和本次新增块的 DOM。
+   - 正文模式用首块 ID；引用模式从该操作的 DOM 找到 `data-id` 精确指向草稿的 `block-ref` 所在块，再通过 `/api/block/getBlockDOM` 核实。标题或分隔线在首块时也能验证引用。
+   - 响应缺失、`getBlockInfo` 不能确认新增块属于日记，或引用未通过 DOM 验证：保持 `appendState='unknown'`，提示检查日记并保留草稿，禁止再次追加。
    - 验证通过置 `appendState='done'`，关闭页签；草稿文档始终保留。
 8. `finally` 恢复编辑器（未销毁且非错误关闭时）并复位 `busy`。
 
@@ -81,4 +81,4 @@ scope:
 
 - 纯逻辑抽到 `src/func/quick-draft/logic.ts`，`tests/quick-draft.test.ts` 覆盖参数、笔记本选择、旧 autoDelete 退役、路径/子路径、模板替换、安全引用、尺寸、追加解析、状态文案；并入 `test:runtime-config`。
 - 兼容最低 `minAppVersion 3.8.0`：`appendDailyNoteBlock`、`flushPendingTransactions`、`Custom` 的 `init(custom)`/`destroy(this)` 均按上游接口使用；`flushPendingTransactions` 不在旧的类型声明中，使用窄本地接口并运行时检查。
-- 生产构建与类型检查已验证；真实思源 UI 行为归用户验收。
+- 生产构建通过，类型检查仍只有基线诊断。用隔离的思源 3.8.10 内核和 Chromium 验证了“标题 + 引用”模板的返回事务 DOM、块归属和引用读回；桌面窗口交互仍待验收。

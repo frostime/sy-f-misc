@@ -10,6 +10,7 @@ import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import {
     confirm,
     Dialog,
+    getAllTabs,
     getFrontend,
     openTab,
     openWindow,
@@ -30,11 +31,13 @@ import { request } from "@frostime/siyuan-plugin-kits/api";
 import { render } from "solid-js/web";
 import type FMiscPlugin from "@/index";
 import { defaultConstants, userConst } from "../shared-configs";
+import { answerDraftWritePermission, requestDraftWritePermission } from "./finish-permission";
 import {
     buildQuickDraftChildPath,
     buildQuickDraftReference,
     DEFAULT_DAILY_NOTE_TEMPLATE as BUILTIN_DAILY_NOTE_TEMPLATE,
     extractQuickDraftAppendResult,
+    findQuickDraftReferenceBlockId,
     FINISH_MODE_OPTIONS,
     getFinishActionLabel,
     getFinishModeDescription,
@@ -61,14 +64,14 @@ let DEFAULT_ZEN_MODE = true;
 let DEFAULT_FINISH_MODE: QuickDraftFinishMode = 'keep';
 let DEFAULT_DAILY_NOTE_TEMPLATE = BUILTIN_DAILY_NOTE_TEMPLATE;
 export let enabled = false;
-let disabledByUser = false;
 let opening = false;
 let transferBlockId: string | null = null;
 
-const registeredPlugins = new WeakSet<object>();
+const tabRegistrations = new WeakMap<FMiscPlugin, (() => void) | undefined>();
 const views = new Map<Custom, DraftRuntime>();
 
 interface DraftRuntime {
+    plugin: FMiscPlugin;
     model: Custom;
     data: QuickDraftTabData;
     title: string;
@@ -91,6 +94,21 @@ interface ProtyleWithFlush extends Protyle {
 const isDesktopFrontend = () => {
     const frontend = getFrontend();
     return frontend === 'desktop' || frontend === 'desktop-window';
+};
+
+const isQuickDraftEnabled = (plugin: FMiscPlugin) =>
+    enabled && plugin.getConfig('Enable', `Enable${name}`) === true;
+
+const requireDraftWritePermission = async (plugin: FMiscPlugin) => {
+    const permission = getFrontend() === 'desktop'
+        ? (isQuickDraftEnabled(plugin) ? 'allowed' : 'disabled')
+        : await requestDraftWritePermission(plugin.name);
+    if (permission === 'unavailable') {
+        throw new Error('无法从主窗口确认 Quick Draft 是否启用，草稿已保留');
+    }
+    if (permission === 'disabled') {
+        throw new Error('Quick Draft 已禁用，不能写入日记或丢弃草稿');
+    }
 };
 
 const renameDraft = async (runtime: DraftRuntime) => {
@@ -187,7 +205,6 @@ const resolveDraftNotebook = async (blockId: string): Promise<string> => {
 };
 
 const verifyAppendedBlock = async (blockId: string, parentId: string): Promise<boolean> => {
-    if (!parentId) return false;
     const response = await request('/api/block/getBlockInfo', { id: blockId }, 'response');
     return response?.code === 0 && response.data?.rootID === parentId;
 };
@@ -215,8 +232,7 @@ const verifyInsertedReference = async (blockId: string, draftId: string): Promis
     if (response?.code !== 0 || typeof response.data?.dom !== 'string') {
         return false;
     }
-    const dom = response.data.dom;
-    return dom.includes('data-type="block-ref"') && dom.includes(draftId);
+    return findQuickDraftReferenceBlockId(response.data.dom, draftId) === blockId;
 };
 
 const finishDraft = async (runtime: DraftRuntime) => {
@@ -258,10 +274,6 @@ const finishDraft = async (runtime: DraftRuntime) => {
             const confirmed = await confirmAction(confirmation.title, confirmation.message);
             if (!confirmed) return;
         }
-        if (disabledByUser) {
-            showMessage('Quick Draft 已禁用，不能执行完成操作', 3000, 'error');
-            return;
-        }
         if (runtime.disposed || !isRuntimeOwned(runtime)) return;
 
         if (typeof editor.disable === 'function') {
@@ -279,6 +291,8 @@ const finishDraft = async (runtime: DraftRuntime) => {
             return;
         }
         if (mode === 'discard') {
+            await requireDraftWritePermission(runtime.plugin);
+            if (!isRuntimeOwned(runtime)) return;
             await removeDraftDocument(data.blockId);
             closeOwnedTab(runtime);
             return;
@@ -296,7 +310,9 @@ const finishDraft = async (runtime: DraftRuntime) => {
             throw new Error('日记插入模板必须包含 ${content} 占位符，且插入内容不能为空');
         }
         const notebook = await resolveDraftNotebook(data.blockId);
-        if (runtime.disposed || !isRuntimeOwned(runtime)) return;
+        if (!isRuntimeOwned(runtime)) return;
+        await requireDraftWritePermission(runtime.plugin);
+        if (!isRuntimeOwned(runtime)) return;
 
         data.appendState = 'unknown';
         runtime.setAppendState?.('unknown');
@@ -312,30 +328,22 @@ const finishDraft = async (runtime: DraftRuntime) => {
         }
 
         const inserted = extractQuickDraftAppendResult(appendResponse);
-        if (!inserted || !inserted.parentId) {
-            if (!runtime.disposed) {
-                runtime.setNotice?.('追加结果未确认，请检查今日日记；草稿已保留。');
-                showMessage('追加结果未确认，请检查今日日记；草稿已保留', 4500, 'error');
-            }
-            return;
-        }
-        const verified = await verifyAppendedBlock(inserted.blockId, inserted.parentId);
-        if (!verified) {
-            if (!runtime.disposed) {
-                runtime.setNotice?.('追加结果未确认，请检查今日日记；草稿已保留。');
-                showMessage('追加结果未确认，请检查今日日记；草稿已保留', 4500, 'error');
-            }
-            return;
-        }
+        const unconfirmed = '追加结果未确认，请检查今日日记；草稿已保留';
+        const referenceUnconfirmed = '引用插入结果未确认，请检查今日日记；草稿已保留';
+        if (!inserted) throw new Error(unconfirmed);
+
+        let insertedBlockId = inserted.blockId;
         if (mode === 'reference') {
-            const referenceVerified = await verifyInsertedReference(inserted.blockId, data.blockId);
-            if (!referenceVerified) {
-                if (!runtime.disposed) {
-                    runtime.setNotice?.('引用插入结果未确认，请检查今日日记；草稿已保留。');
-                    showMessage('引用插入结果未确认，请检查今日日记；草稿已保留', 4500, 'error');
-                }
-                return;
-            }
+            // SiYuan returns the first block's ID but includes every inserted block in the operation DOM.
+            const referenceBlockId = inserted.blockDOM && findQuickDraftReferenceBlockId(inserted.blockDOM, data.blockId);
+            if (!referenceBlockId) throw new Error(referenceUnconfirmed);
+            insertedBlockId = referenceBlockId;
+        }
+        if (!(await verifyAppendedBlock(insertedBlockId, inserted.parentId))) {
+            throw new Error(unconfirmed);
+        }
+        if (mode === 'reference' && !(await verifyInsertedReference(insertedBlockId, data.blockId))) {
+            throw new Error(referenceUnconfirmed);
         }
 
         data.appendState = 'done';
@@ -493,6 +501,15 @@ function ProtyleComponent(props: { runtime: DraftRuntime }) {
         }
     };
 
+    const tabHeader = runtime.model.tab.headElement;
+    const blockBusyTabDrag = (event: DragEvent) => {
+        if (!runtime.busy) return;
+        // SiYuan snapshots custom tab data at dragstart, before the drop.
+        event.preventDefault();
+        event.stopImmediatePropagation();
+    };
+    tabHeader.addEventListener('dragstart', blockBusyTabDrag, true);
+
     onMount(() => {
         if (!divProtyle || !rootContainer || runtime.disposed) return;
         rootContainer.classList.toggle('fullscreen', runtime.data.zenMode === true);
@@ -523,6 +540,7 @@ function ProtyleComponent(props: { runtime: DraftRuntime }) {
     });
 
     onCleanup(() => {
+        tabHeader.removeEventListener('dragstart', blockBusyTabDrag, true);
         document.removeEventListener('keydown', handleKeyDown);
         cleanupRuntime(runtime);
     });
@@ -556,8 +574,9 @@ function ProtyleComponent(props: { runtime: DraftRuntime }) {
     </div>;
 }
 
-const mountDraftView = (model: Custom, data: QuickDraftTabData) => {
+const mountDraftView = (plugin: FMiscPlugin, model: Custom, data: QuickDraftTabData) => {
     const runtime: DraftRuntime = {
+        plugin,
         model,
         data,
         title: model.tab?.title || data.initialTitle || '草稿',
@@ -610,8 +629,7 @@ const disposeDraftView = (model: Custom) => {
 };
 
 export const registerTab = (plugin: FMiscPlugin) => {
-    if (!isDesktopFrontend() || registeredPlugins.has(plugin)) return;
-    registeredPlugins.add(plugin);
+    if (!isDesktopFrontend() || tabRegistrations.has(plugin)) return;
     plugin.addTab({
         type: NEW_CARD_WINDOW_TYPE,
         init(custom: Custom) {
@@ -624,20 +642,25 @@ export const registerTab = (plugin: FMiscPlugin) => {
                 (custom.element as HTMLElement).textContent = 'Quick Draft 缺少文档 ID';
                 return;
             }
-            mountDraftView(custom, data);
+            mountDraftView(plugin, custom, data);
         },
         destroy(this: Custom) {
             disposeDraftView(this);
         }
     });
+    tabRegistrations.set(plugin, getFrontend() === 'desktop'
+        ? answerDraftWritePermission(plugin.name, () => isQuickDraftEnabled(plugin))
+        : undefined);
 };
 
-export const disposeTabs = (plugin?: FMiscPlugin) => {
-    const models = Array.from(views.keys());
-    const tabs = models
-        .map(model => views.get(model)?.model.tab)
-        .filter((tab): tab is Tab => Boolean(tab));
-    for (const model of models) {
+export const disposeTabs = (plugin: FMiscPlugin) => {
+    if (!tabRegistrations.has(plugin)) return;
+    tabRegistrations.get(plugin)?.();
+    tabRegistrations.delete(plugin);
+
+    // The host also returns lazy restored tabs that haven't created a view yet.
+    const tabs = getAllTabs(plugin.name + NEW_CARD_WINDOW_TYPE);
+    for (const model of views.keys()) {
         disposeDraftView(model);
     }
     for (const tab of tabs) {
@@ -648,9 +671,6 @@ export const disposeTabs = (plugin?: FMiscPlugin) => {
         } catch (error) {
             console.warn('[quick-draft] close tab during teardown failed', error);
         }
-    }
-    if (plugin) {
-        registeredPlugins.delete(plugin);
     }
 };
 
@@ -721,11 +741,14 @@ export const openQuickDraft = async (body?: unknown): Promise<QuickDraftResult> 
         return { ok: false, error: normalized.error };
     }
 
-    const plugin = thisPlugin();
+    const plugin = thisPlugin() as FMiscPlugin | undefined;
     if (!plugin) {
         const error = '插件实例尚未就绪';
         showMessage(error, 3000, 'error');
         return { ok: false, error };
+    }
+    if (!isQuickDraftEnabled(plugin)) {
+        return { ok: false, error: 'Quick Draft 未启用' };
     }
 
     const notebooks = lsOpenedNotebooks();
@@ -833,7 +856,6 @@ export const load = (plugin: FMiscPlugin) => {
     if (frontend !== 'desktop' && frontend !== 'desktop-window') return;
     if (enabled) return;
     enabled = true;
-    disabledByUser = false;
 
     if (frontend !== 'desktop') return;
 
@@ -860,7 +882,6 @@ export const load = (plugin: FMiscPlugin) => {
 export const unload = (plugin?: FMiscPlugin) => {
     if (!enabled) return;
     enabled = false;
-    disabledByUser = true;
     if (getFrontend() === 'desktop') {
         plugin?.delCommand(COMMAND_KEY);
         plugin?.unRegisterMenuTopMenu(MENU_KEY);

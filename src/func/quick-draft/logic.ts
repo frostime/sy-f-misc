@@ -29,6 +29,7 @@ export interface QuickDraftWindowSize {
 export interface QuickDraftAppendResult {
     blockId: string;
     parentId: string;
+    blockDOM?: string;
 }
 
 export const DEFAULT_DAILY_NOTE_TEMPLATE = '${content}';
@@ -177,13 +178,25 @@ export const extractQuickDraftAppendResult = (response: any): QuickDraftAppendRe
             continue;
         }
         for (const operation of operations) {
-            if (operation && typeof operation.id === 'string' && operation.id) {
+            if (operation?.action === 'insert' && typeof operation.id === 'string' && operation.id
+                && typeof operation.parentID === 'string' && operation.parentID) {
                 return {
                     blockId: operation.id,
-                    parentId: typeof operation.parentID === 'string' ? operation.parentID : ''
+                    parentId: operation.parentID,
+                    blockDOM: typeof operation.data === 'string' ? operation.data : undefined
                 };
             }
         }
     }
     return null;
 };
+
+export function findQuickDraftReferenceBlockId(blockDOM: string, targetId: string): string | undefined {
+    const template = document.createElement('template');
+    template.innerHTML = blockDOM;
+    for (const ref of template.content.querySelectorAll('[data-type~="block-ref"][data-id]')) {
+        if (ref.getAttribute('data-id') !== targetId) continue;
+        const blockId = ref.closest('[data-node-id]')?.getAttribute('data-node-id');
+        if (blockId) return blockId;
+    }
+}

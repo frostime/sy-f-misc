@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { answerDraftWritePermission, requestDraftWritePermission } from '../src/func/quick-draft/finish-permission.js';
 import {
     buildQuickDraftChildPath,
     buildQuickDraftReference,
@@ -97,23 +98,39 @@ test('Quick Draft window dimensions fall back independently', () => {
     assert.deepEqual(resolveQuickDraftWindowSize(undefined, defaults), defaults);
 });
 
-test('Quick Draft append response extracts inserted block and parent from transactions', () => {
+test('Quick Draft append retains the complete inserted DOM even when the returned ID is only the heading', () => {
+    const blockDOM = '<div data-node-id="heading">随手记</div><div data-node-id="paragraph"><span data-type="block-ref" data-id="draft">草稿</span></div>';
     assert.deepEqual(extractQuickDraftAppendResult({
         code: 0,
         data: [{
             doOperations: [
-                { action: 'insert', id: 'block-1', parentID: 'daily-1' }
+                { action: 'insert', id: 'heading', parentID: 'daily-1', data: blockDOM }
             ]
         }]
-    }), { blockId: 'block-1', parentId: 'daily-1' });
+    }), { blockId: 'heading', parentId: 'daily-1', blockDOM });
 
     assert.equal(extractQuickDraftAppendResult({ code: -1, data: [] }), null);
     assert.equal(extractQuickDraftAppendResult({ code: 0, data: [] }), null);
-    assert.equal(extractQuickDraftAppendResult({ code: 0, data: [{ doOperations: [{ id: '' }] }] }), null);
-    assert.deepEqual(extractQuickDraftAppendResult({
+    assert.equal(extractQuickDraftAppendResult({
         code: 0,
-        data: [{ doOperations: [{ id: 'block-1' }] }]
-    }), { blockId: 'block-1', parentId: '' });
+        data: [{ doOperations: [{ action: 'appendInsert', parentID: 'daily-1', data: blockDOM }] }]
+    }), null);
+});
+
+test('Quick Draft write permission follows the live main-window setting without a disk round trip', async () => {
+    const pluginName = 'test-quick-draft-write-permission';
+    let enabled = false;
+    const stopAnswering = answerDraftWritePermission(pluginName, () => enabled);
+    try {
+        assert.equal(await requestDraftWritePermission(pluginName), 'disabled');
+        enabled = true;
+        assert.equal(await requestDraftWritePermission(pluginName), 'allowed');
+        enabled = false;
+        assert.equal(await requestDraftWritePermission(pluginName), 'disabled');
+    } finally {
+        stopAnswering();
+    }
+    assert.equal(await requestDraftWritePermission(pluginName), 'unavailable');
 });
 
 test('Quick Draft finish descriptions reflect append lock state', () => {
