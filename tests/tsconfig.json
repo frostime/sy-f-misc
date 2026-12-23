@@ -12,8 +12,10 @@
     "include": [
         "settings-reconciliation.test.ts",
         "func-lifecycle.test.ts",
+        "quick-draft.test.ts",
         "../src/settings/reconcile-decision.ts",
-        "../src/func/lifecycle.ts"
+        "../src/func/lifecycle.ts",
+        "../src/func/quick-draft/logic.ts"
     ],
     "references": []
 }
