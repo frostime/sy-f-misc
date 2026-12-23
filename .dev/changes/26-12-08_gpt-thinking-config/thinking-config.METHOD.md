@@ -68,7 +68,7 @@
 ## 6. 验证与证据边界
 
 - 测试经过 `tests/gpt-protocol-native.test.ts` 的真实 complete 请求链，验证原值/none/换档移除、摘要、显式 JSON、预算/布尔与预设，不复制生产算法作为被测替身。
-- Runner 将 SDK 根导入定位到其已安装的 `settings/utils.mjs`，使用真实 pure deepMerge，避免加载宿主 UI，也避免复制库算法。
+- 协议测试运行器用 esbuild 打包真实协议链；不额外依赖 SDK 内部路径，也不覆盖 preset 生产请求。
 - 新分支已经完成测试、类型诊断基线比较及构建；完整结果与独立审查见 [VERIFICATION](thinking-config.VERIFICATION.md)。原版 provider-transfer runner 未顺手修复。
 - 没有真实 API/思源宿主验收证据；不能让 mock 或构建替代这些检查。
 

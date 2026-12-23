@@ -4,7 +4,6 @@ import { complete } from '../src/func/gpt/openai/complete';
 import { executeToolChain } from '../src/func/gpt/tools/toolchain';
 import type { ToolExecutor } from '../src/func/gpt/tools/executor';
 import { toolChainToCompletion } from '../src/func/gpt/chat/ChatSession/tool-chain-result';
-import { createModelConfig } from '../src/func/gpt/model/preset';
 import { syntheticModel, mockFetch, restoreFetch, fetchCalls, jsonResponse, sseResponse } from './fixtures/gpt-protocol-host';
 
 afterEach(restoreFetch);
@@ -319,16 +318,6 @@ test('provider effort errors are returned once and opting out lets the same requ
     assert.equal('thinking' in fetchCalls[0].body, false);
 });
 
-test('a concrete Claude preset reaches native thinking through createModelConfig', async () => {
-    const config = createModelConfig('claude-opus-5.5');
-    const model = syntheticModel('claude', { model: 'claude-opus-5.5', config });
-    mockFetch(successfulReply('claude'));
-    const result = await complete('hello', { model, stream: false, option: { reasoning_effort: 'high' } });
-    assert.equal(result.ok, true);
-    assert.equal(fetchCalls[0].body.output_config?.effort, 'high');
-    assert.deepEqual(fetchCalls[0].body.thinking, { type: 'adaptive', display: 'summarized' });
-});
-
 test('OpenAI explicit compat.thinking.enabled=false overrides legacy capabilities.reasoningEffort', async () => {
     const legacyCaps = { tools: true, streaming: true, reasoningEffort: true };
 
@@ -402,6 +391,15 @@ test('Claude explicit thinking disabled keeps sampling parameters while active t
     assert.equal(activeAdaptive.thinking?.type, 'adaptive');
     assert.equal('temperature' in activeAdaptive, false);
     assert.equal('top_p' in activeAdaptive, false);
+
+    const explicitAdaptiveWithoutEffort = await sendNativeOption('claude', { enabled: true, claudeMode: 'adaptive' }, {
+        temperature: 0.7,
+        top_p: 0.9,
+        thinking: { type: 'adaptive' },
+    });
+    assert.deepEqual(explicitAdaptiveWithoutEffort.thinking, { type: 'adaptive' });
+    assert.equal('temperature' in explicitAdaptiveWithoutEffort, false);
+    assert.equal('top_p' in explicitAdaptiveWithoutEffort, false);
 });
 
 test('Gemini partial generationConfig extension preserves non-conflicting session sampling options', async () => {

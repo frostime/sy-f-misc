@@ -19,7 +19,7 @@
 
 - 修复缺少 `chatOptionToggles` 字段的会话通过推理快捷菜单选档或选择「不设置」时抛出 `TypeError` 的问题。
 - 修复迁移后的旧 OpenAI 模型在 Provider 显式关闭「启用 Reasoning」后，仍被遗留的 `capabilities.reasoningEffort` 放行发送 `reasoning_effort` 的问题。
-- 修复 Claude 在自定义 JSON 显式指定 `thinking.type = "disabled"` 时仍删除 `temperature` 与 `top_p` 的问题，以及 Gemini 自定义局部 `generationConfig` 覆盖会话温度与输出上限的问题。
+- 修复 Claude 在自定义 JSON 显式指定 thinking.type = "disabled" 时仍删除 `temperature` 与 `top_p` 的问题；同时确保最终请求实际启用 thinking（包含仅通过自定义 JSON 指定 thinking 的情况）时移除这两个采样参数；修复 Gemini 自定义局部 `generationConfig` 覆盖会话温度与输出上限的问题。
 - HTML 页面创建非当天日记时不再因默认传入空正文而跳过日记模板。思源 3.8.7 及以上使用原生日期创建，模板日期与文档属性由内核处理；旧版本保留手动创建行为；内置日历在创建返回 `null` 时不再误判成功关闭弹窗。
 
 ## [7.18.2] - 2026-11-06

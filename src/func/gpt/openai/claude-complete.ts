@@ -185,12 +185,12 @@ const buildClaudePayload = (
                 ...payload.output_config,
             };
         }
+    }
 
-        // 仅在最终请求实际启用 thinking 时移除采样参数；显式 disabled 时保留。
-        if (payload.thinking?.type !== 'disabled') {
-            delete payload.temperature;
-            delete payload.top_p;
-        }
+    // 最终请求实际启用 thinking 时移除采样参数；显式 disabled 时保留。
+    if (payload.thinking?.type && payload.thinking.type !== 'disabled') {
+        delete payload.temperature;
+        delete payload.top_p;
     }
 
     return payload;

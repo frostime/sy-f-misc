@@ -19,11 +19,11 @@
 
 类型检查基线在未改的主工作树重跑：docfile-tools 4 条、provider-transfer 1 条、ProviderSettingV2 2 条。将诊断位置的行列变化标准化后，本分支 7 条错误文本与基线完全相同。类型检查没有通过，不能写成零错误。
 
-新增契约测试经过生产 `complete()`、adapter、Native builder 与解析链，只替换宿主和网络边界。Preset 测试使用 SDK 的真实 pure deepMerge 叶模块，没有复制算法作为假实现。
+新增契约测试经过生产 `complete()`、adapter、Native builder 与解析链，只替换宿主和网络边界。
 
 红绿证据：修改请求代码前，新增测试确实复现 OpenAI none 被删除，以及关闭发送后 DeepSeek 仍自动补 thinking。日志为 `tmp/thinking-red.log`；修改后上述用例及其余契约用例通过。
 
-覆盖的主要合同：列表外值不被 clamp、Claude minimal 原样、Gemini 未知型号 xhigh 原样、字符串 none 与取消发送不同、显式映射、原始输入不被改写、摘要默认与显式关闭、完整原生 JSON 控制块和局部扩展、预算/布尔模式保留、服务商错误不自动重试及手动 opt-out、新建 Claude preset 的生产请求。
+覆盖的主要合同：列表外值不被 clamp、Claude minimal 原样、Gemini 未知型号 xhigh 原样、字符串 none 与取消发送不同、显式映射、原始输入不被改写、摘要默认与显式关闭、完整原生 JSON 控制块和局部扩展、预算/布尔模式保留、服务商错误不自动重试及手动 opt-out、显式 Claude thinking 启用时移除采样参数；不包含 preset 生产请求用例。
 
 ## 独立代码审查
 
