@@ -62,6 +62,7 @@ export const ModelPicker: Component<{
     let panelRef: HTMLDivElement | undefined;
     let tipRef: HTMLDivElement | undefined;
     let inputRef: HTMLInputElement | undefined;
+    let listRef: HTMLDivElement | undefined;
     const rowElements = new Map<string, HTMLElement>();
 
     const groups = createMemo(() => groupModelEntries(filterModelEntries(allEntries, query())));
@@ -78,6 +79,15 @@ export const ModelPicker: Component<{
         rowElements.get(entries[next].id)?.scrollIntoView({ block: 'nearest' });
     };
 
+    /** 把某一行滚到列表纵向中间：重开面板时当前模型落在视口里，前后都留有上下文 */
+    const centerRow = (id: string) => {
+        const row = rowElements.get(id);
+        if (!row || !listRef) return;
+        const listRect = listRef.getBoundingClientRect();
+        const rowCenterOffset = row.getBoundingClientRect().top + row.offsetHeight / 2 - listRect.top;
+        listRef.scrollTop += rowCenterOffset - listRef.clientHeight / 2;
+    };
+
     onMount(() => {
         if (panelRef) {
             const rect = panelRef.getBoundingClientRect();
@@ -90,6 +100,14 @@ export const ModelPicker: Component<{
             setPositioned(true);
         }
         inputRef?.focus();
+
+        // 重开面板直接定位到当前模型：滚动到可见处，键盘焦点也落在它身上，
+        // 这样上下键从当前模型继续走，而不是又从第一个开始
+        const currentIndex = flatEntries().findIndex(entry => entry.id === props.currentId);
+        if (currentIndex >= 0) {
+            setFocusIndex(currentIndex);
+            centerRow(props.currentId);
+        }
 
         const onPointerDown = (event: PointerEvent) => {
             const target = event.target as Node;
@@ -163,7 +181,7 @@ export const ModelPicker: Component<{
                     </label>
                 </div>
 
-                <div class={styles.list} onScroll={() => setHovered(null)}>
+                <div ref={listRef} class={styles.list} onScroll={() => setHovered(null)}>
                     <For each={groups()}>
                         {(group) => (
                             <>

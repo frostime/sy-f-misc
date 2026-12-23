@@ -5,6 +5,23 @@
 
 ## [Unreleased]
 
+### Added
+
+- Claude 与 Gemini Native 模型配置新增「返回思考摘要」选项（`includeThoughts`，默认开启；Gemini 写入 `includeThoughts`，Claude 写入 `thinking.display`）。
+
+### Changed
+
+- 对话工具条的模型选择面板重新打开时直接定位到当前模型：该行滚到列表中间并带上键盘焦点，上下键从当前模型继续走、回车即确认当前模型。
+- GPT 推理思考控制改为显式策略：Provider 的 `supportedEfforts` 仅控制会话设置与快捷菜单显示项，不再在发送前自动换档；字符串模式下 `none` 按字面发送（或走显式 `effortMap`），取消发送请通过会话开关或快捷菜单「不设置」表达。Gemini Native 改用 `thinkingLevel`，旧 `budgetMap` 保留在配置中但不再参与请求构造。
+- HTML 页面 SDK 的 `createDailynote` 移除 `content` 参数；旧调用会明确报错。需要自定义正文时，请先创建日记，再追加块。
+
+### Fixed
+
+- 修复缺少 `chatOptionToggles` 字段的会话通过推理快捷菜单选档或选择「不设置」时抛出 `TypeError` 的问题。
+- 修复迁移后的旧 OpenAI 模型在 Provider 显式关闭「启用 Reasoning」后，仍被遗留的 `capabilities.reasoningEffort` 放行发送 `reasoning_effort` 的问题。
+- 修复 Claude 在自定义 JSON 显式指定 thinking.type = "disabled" 时仍删除 `temperature` 与 `top_p` 的问题；同时确保最终请求实际启用 thinking（包含仅通过自定义 JSON 指定 thinking 的情况）时移除这两个采样参数；修复 Gemini 自定义局部 `generationConfig` 覆盖会话温度与输出上限的问题。
+- HTML 页面创建非当天日记时不再因默认传入空正文而跳过日记模板。思源 3.8.7 及以上使用原生日期创建，模板日期与文档属性由内核处理；旧版本保留手动创建行为；内置日历在创建返回 `null` 时不再误判成功关闭弹窗。
+
 ## [7.18.2] - 2026-11-06
 
 ### Added

@@ -39,6 +39,7 @@ import ExportXmlDialog from './components/ExportXmlDialog';
 import { InlineApprovalCard } from '@gpt/tools/approval-ui';
 import { useSession, SimpleProvider } from './ChatSession/use-chat-session';
 import { useSessionSetting } from './session-setting';
+import { applyReasoningEffortSelection } from './ChatSession/chat-option-toggles';
 import { floatSiYuanTextEditor } from './utils';
 import { useAttachmentInputHandler } from './ChatSession/use-attachment-input';
 import styles from './main.module.scss';
@@ -1355,6 +1356,7 @@ export const ChatSession: Component<{
 
                         // 推理设置
                         const current = config().chatOption.reasoning_effort;
+                        const effortEnabled = config().chatOptionToggles?.reasoning_effort !== false;
                         const supported = model()?.config?.options?.compat?.thinking?.supportedEfforts;
                         const all: ReasoningEffort[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
                         const levels = supported?.length ? all.filter(l => supported.includes(l)) : all;
@@ -1364,16 +1366,11 @@ export const ChatSession: Component<{
                         ];
                         menu.addItem({
                             icon: 'iconSparkles',
-                            label: '推理: ' + (current || '不设置'),
+                            label: '推理: ' + (effortEnabled ? (current || '不设置') : '不设置'),
                             submenu: items.map(item => ({
                                 label: (item.value ? item.label : '不设置'),
                                 click: () => {
-                                    if (item.value) {
-                                        config.update('chatOptionToggles', 'reasoning_effort', true);
-                                        config.update('chatOption', 'reasoning_effort', item.value as ReasoningEffort);
-                                    } else {
-                                        config.update('chatOptionToggles', 'reasoning_effort', false);
-                                    }
+                                    applyReasoningEffortSelection(config, item.value as ReasoningEffort | '');
                                     menu.close();
                                 },
                             })),

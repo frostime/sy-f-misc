@@ -154,13 +154,14 @@ interface PluginSdk {
     /**
      * 创建日记
      * @param options.notebookId - 指定笔记本 ID
-     * @returns 新建文档 ID
+     * @param options.date - 目标日期，省略时为今天
+     * @note content 参数已移除；需要自定义正文时，先创建日记，再调用 /api/block/appendBlock 追加块。
+     * @returns 新建或复用的文档 ID，创建失败返回 null
      */
     createDailynote(options: {
         notebookId: string;
         date?: Date;
-        content?: string;
-    }): Promise<BlockId>;
+    }): Promise<BlockId | null>;
 
     /**
      * 思源的 Lute Markdown 解析器实例

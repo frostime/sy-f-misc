@@ -1,4 +1,5 @@
 .idea
+.worktrees/
 .vscode/settings.json
 .vscode/tasks.json
 !.vscode/func.code-snippets

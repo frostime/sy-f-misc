@@ -427,7 +427,7 @@ interface ILLMOptionCompat {
     enabledByDefault?: ConfigurableChatOption[];
     /** thinking / reasoning 相关配置 */
     thinking?: {
-        /** 模型是否支持 reasoning */
+        /** 用户是否启用该模型的 reasoning / thinking 参数适配 */
         enabled: boolean;
         /** OpenAI 兼容路径下 thinking 参数的发送风格（Claude/Gemini 协议各自处理，无需此字段）
          *  - 'openai'（默认）: { reasoning_effort: "high" }
@@ -435,15 +435,17 @@ interface ILLMOptionCompat {
          *  - 'qwen': { enable_thinking: true }
          */
         thinkingStyle?: 'openai' | 'deepseek' | 'qwen';
-        /** 模型支持的 effort 级别子集；不在列表的 effort 会被 clamp 到最近可用值 */
+        /** 用户配置的菜单档位子集；未设置/空列表显示全部，不校正请求中的已选值 */
         supportedEfforts?: ReasoningEffort[];
-        /** 归一化 effort → API 原生字符串值（如某些 API: { xhigh: 'max' }）*/
+        /** 用户显式指定的 effort → API 原生字符串映射；未填写的值原样发送 */
         effortMap?: Partial<Record<ReasoningEffort, string>>;
-        /** 归一化 effort → token 预算（Claude/Gemini 协议用）
+        /** effort → token 预算（Claude manual-budget 模式用）
          *  缺省时使用内置回退: minimal=1024, low=2048, medium=8192, high=16384, xhigh=32768, max=65536 */
         budgetMap?: Partial<Record<ReasoningEffort, number>>;
         /** Claude 协议内部的 thinking 模式，不复用 OpenAI-compatible 的 thinkingStyle */
         claudeMode?: 'adaptive' | 'manual-budget';
+        /** Native Gemini / Claude 是否请求可读思考摘要；缺省 true，不改变思考强度 */
+        includeThoughts?: boolean;
     };
 }
 

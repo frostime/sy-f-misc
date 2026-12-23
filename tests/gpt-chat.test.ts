@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRoot } from 'solid-js';
+import { useStoreRef } from '@frostime/solid-signal-ref';
 import { useTreeModel } from '../src/func/gpt/chat/ChatSession/use-tree-model';
+import { applyReasoningEffortSelection } from '../src/func/gpt/chat/ChatSession/chat-option-toggles';
 import {
     assertRootRemovalCoversAllRecords, isSameSelectionPlan, NodeSelectionError, INodeSelectionPlan,
 } from '../src/func/gpt/chat/ChatSession/subtree-selection';
@@ -686,4 +688,50 @@ test('one-version tool-round usage sums reported details without mutating reques
     const partial = sumReportedUsage(first, { total_tokens: 8 });
     assert.deepEqual(partial, { total_tokens: 23 });
     assert.equal(sumReportedUsage(first, null), null);
+});
+
+test('reasoning quick menu initializes missing chatOptionToggles and preserves sibling toggles on opt-out', () => {
+    const newSession = useStoreRef<IChatSessionConfig>({
+        attachedHistory: 3,
+        convertMathSyntax: true,
+        maxInputLenForAutoTitle: 500,
+        utilityModelId: '',
+        renderInStreamMode: true,
+        toolCallMaxRounds: 7,
+        chatOption: { stream: true },
+    });
+
+    applyReasoningEffortSelection(newSession, 'high');
+    assert.equal(newSession().chatOptionToggles?.reasoning_effort, true);
+    assert.equal(newSession().chatOption.reasoning_effort, 'high');
+
+    const optOutFirst = useStoreRef<IChatSessionConfig>({
+        attachedHistory: 3,
+        convertMathSyntax: true,
+        maxInputLenForAutoTitle: 500,
+        utilityModelId: '',
+        renderInStreamMode: true,
+        toolCallMaxRounds: 7,
+        chatOption: { stream: true },
+    });
+    applyReasoningEffortSelection(optOutFirst, '');
+    assert.equal(optOutFirst().chatOptionToggles?.reasoning_effort, false);
+
+    const configured = useStoreRef<IChatSessionConfig>({
+        attachedHistory: 3,
+        convertMathSyntax: true,
+        maxInputLenForAutoTitle: 500,
+        utilityModelId: '',
+        renderInStreamMode: true,
+        toolCallMaxRounds: 7,
+        chatOption: { stream: true, reasoning_effort: 'high', temperature: 0.7 },
+        chatOptionToggles: { temperature: false, reasoning_effort: true },
+    });
+    applyReasoningEffortSelection(configured, '');
+    assert.deepEqual(configured().chatOptionToggles, { temperature: false, reasoning_effort: false });
+    assert.equal(configured().chatOption.reasoning_effort, 'high');
+
+    applyReasoningEffortSelection(configured, 'medium');
+    assert.deepEqual(configured().chatOptionToggles, { temperature: false, reasoning_effort: true });
+    assert.equal(configured().chatOption.reasoning_effort, 'medium');
 });
