@@ -5,15 +5,21 @@
 
 ## [Unreleased]
 
+## [7.19.0] - 2026-12-24
+
 ### Added
 
 - Claude 与 Gemini Native 模型配置新增「返回思考摘要」选项（`includeThoughts`，默认开启；Gemini 写入 `includeThoughts`，Claude 写入 `thinking.display`）。
+- Quick Draft 新增完成行为配置与日记插入模板（`${content}` 占位符），支持「保留草稿文档」「删除草稿文档」「删除并将内容移动到日记」「保留文档并在日记中引用」四种模式；草稿窗底栏可临时切换本稿处理方式而不改动默认设置。
 
 ### Changed
 
 - 对话工具条的模型选择面板重新打开时直接定位到当前模型：该行滚到列表中间并带上键盘焦点，上下键从当前模型继续走、回车即确认当前模型。
 - GPT 推理思考控制改为显式策略：Provider 的 `supportedEfforts` 仅控制会话设置与快捷菜单显示项，不再在发送前自动换档；字符串模式下 `none` 按字面发送（或走显式 `effortMap`），取消发送请通过会话开关或快捷菜单「不设置」表达。Gemini Native 改用 `thinkingLevel`，旧 `budgetMap` 保留在配置中但不再参与请求构造。
 - HTML 页面 SDK 的 `createDailynote` 移除 `content` 参数；旧调用会明确报错。需要自定义正文时，请先创建日记，再追加块。
+- Quick Draft「默认笔记本」改为下拉选择已打开的笔记本（未选择或未打开时回退到第一个已打开的笔记本；已保存但未打开的笔记本仍保留显示）。
+- Quick Draft 改为仅在桌面端运行；独立草稿窗采用紧凑底栏和独立聚焦布局（`Alt+Y` 切换，保留原生页签与关窗入口），不再套用全局全屏样式。
+- Quick Draft 关闭独立草稿窗时由主窗口按本稿选择自动处理：删除和移动在验证完成后先隐藏草稿、下次启动时再真正删除，拖回主窗口或插件重载不触发；底栏「完成」按钮直接执行，不再弹确认框。
 
 ### Fixed
 
@@ -21,6 +27,7 @@
 - 修复迁移后的旧 OpenAI 模型在 Provider 显式关闭「启用 Reasoning」后，仍被遗留的 `capabilities.reasoningEffort` 放行发送 `reasoning_effort` 的问题。
 - 修复 Claude 在自定义 JSON 显式指定 thinking.type = "disabled" 时仍删除 `temperature` 与 `top_p` 的问题；同时确保最终请求实际启用 thinking（包含仅通过自定义 JSON 指定 thinking 的情况）时移除这两个采样参数；修复 Gemini 自定义局部 `generationConfig` 覆盖会话温度与输出上限的问题。
 - HTML 页面创建非当天日记时不再因默认传入空正文而跳过日记模板。思源 3.8.7 及以上使用原生日期创建，模板日期与文档属性由内核处理；旧版本保留手动创建行为；内置日历在创建返回 `null` 时不再误判成功关闭弹窗。
+- 修复 Quick Draft 触发时固定等待 1 秒、失败后轮询并可能留下空白页签、修改标题后页签标题不刷新、编辑器就绪前抢焦点、禁用后菜单残留及 WebSocket 入口缺少启用与参数校验的问题；修复多段引用模板误判未确认的情况。
 
 ## [7.18.2] - 2026-11-06
 
@@ -370,7 +377,8 @@
 
 _7.8.0 之前的版本记录请参考 git log。_
 
-[Unreleased]: https://github.com/frostime/sy-f-misc/compare/v7.18.2...HEAD
+[Unreleased]: https://github.com/frostime/sy-f-misc/compare/v7.19.0...HEAD
+[7.19.0]: https://github.com/frostime/sy-f-misc/compare/v7.18.2...v7.19.0
 [7.18.2]: https://github.com/frostime/sy-f-misc/compare/v7.18.1...v7.18.2
 [7.18.1]: https://github.com/frostime/sy-f-misc/compare/v7.18.0...v7.18.1
 [7.18.0]: https://github.com/frostime/sy-f-misc/compare/v7.17.1...v7.18.0

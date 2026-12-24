@@ -22,6 +22,10 @@ import "@/index.scss";
 
 import { initSetting } from "./settings";
 import type { SettingsPersistence } from './settings/persistence';
+import {
+    disposeTabs as disposeQuickDraftTabs,
+    registerTab as registerQuickDraftTab
+} from "./func/quick-draft";
 
 import { registerPlugin } from "@frostime/siyuan-plugin-kits";
 
@@ -65,6 +69,10 @@ export default class FMiscPlugin extends Plugin {
     private settingsChangePending = false;
     private settingsPersistence?: SettingsPersistence;
 
+    get isActiveRuntime() {
+        return this.runtimeState === 'active';
+    }
+
     get petalRoute() {
         return '/data/storage/petal/' + this.name;
     }
@@ -78,6 +86,7 @@ export default class FMiscPlugin extends Plugin {
         const frontEnd = getFrontend();
         this.isMobile = frontEnd === "mobile" || frontEnd === "browser-mobile";
         registerPlugin(this);
+        registerQuickDraftTab(this);
 
         //Default functions
         this.initDefaultFunctions();
@@ -119,6 +128,7 @@ export default class FMiscPlugin extends Plugin {
 
         this.runtimeState = 'disposed';
         this.settingsChangePending = false;
+        disposeQuickDraftTabs(this);
         this.settingsPersistence?.dispose();
         this.settingsPersistence = undefined;
         void unload(this).catch(error => {
