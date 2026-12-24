@@ -6,7 +6,8 @@
  * @LastEditTime : 2025-06-13 12:53:35
  * @Description  : 
  */
-import { createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, For, onCleanup, onMount, Show } from "solid-js";
+import { createSignalRef } from "@frostime/solid-signal-ref";
 import {
     confirm,
     Dialog,
@@ -32,6 +33,7 @@ import { render } from "solid-js/web";
 import type FMiscPlugin from "@/index";
 import { defaultConstants, userConst } from "../shared-configs";
 import { answerDraftWritePermission, requestDraftWritePermission } from "./finish-permission";
+import "./quick-draft.scss";
 import {
     buildQuickDraftChildPath,
     buildQuickDraftReference,
@@ -80,7 +82,6 @@ interface DraftRuntime {
     disposed: boolean;
     busy: boolean;
     renderDispose?: () => void;
-    setTitle?: (title: string) => void;
     setBusy?: (busy: boolean) => void;
     setReady?: (ready: boolean) => void;
     setNotice?: (notice: string) => void;
@@ -142,7 +143,6 @@ const renameDraft = async (runtime: DraftRuntime) => {
             runtime.data.initialTitle = normalizedTitle;
             if (!runtime.disposed) {
                 runtime.model.tab?.updateTitle(normalizedTitle);
-                runtime.setTitle?.(normalizedTitle);
             }
         } else if (!runtime.disposed) {
             showMessage('标题已修改，但刷新页签标题失败', 4000, 'error');
@@ -469,39 +469,41 @@ const focusDraftEditor = (runtime: DraftRuntime, editor: Protyle) => {
 
 function ProtyleComponent(props: { runtime: DraftRuntime }) {
     const runtime = props.runtime;
-    const [title, setTitle] = createSignal(runtime.title);
-    const [busy, setBusy] = createSignal(runtime.busy);
-    const [ready, setReady] = createSignal(runtime.ready);
-    const [appendState, setAppendState] = createSignal(runtime.data.appendState);
-    const [notice, setNotice] = createSignal(
+    const busy = createSignalRef(runtime.busy);
+    const ready = createSignalRef(runtime.ready);
+    const focused = createSignalRef(runtime.data.zenMode);
+    const finishMode = createSignalRef(runtime.data.finishMode);
+    const appendState = createSignalRef(runtime.data.appendState);
+    const notice = createSignalRef(
         runtime.data.appendState === 'unknown'
             ? '上次追加结果未确认，请检查今日日记；草稿已保留。'
             : runtime.data.appendState === 'done'
                 ? '已追加到今日日记，草稿已保留。'
                 : ''
     );
-    let divProtyle: HTMLDivElement | undefined;
-    let rootContainer: HTMLDivElement | undefined;
+    let editorHost!: HTMLDivElement;
 
-    runtime.setTitle = setTitle;
-    runtime.setBusy = setBusy;
-    runtime.setReady = setReady;
-    runtime.setAppendState = setAppendState;
-    runtime.setNotice = setNotice;
+    runtime.setBusy = busy;
+    runtime.setReady = ready;
+    runtime.setAppendState = appendState;
+    runtime.setNotice = notice;
 
-    const toggleFullScreen = (flag?: boolean) => {
-        if (!rootContainer) return;
-        rootContainer.classList.toggle('fullscreen', flag);
-    };
+    const tabHeader = runtime.model.tab.headElement;
+    createEffect(() => {
+        tabHeader.classList.toggle('fmisc-quick-draft-focus-tab', focused());
+    });
 
     const handleKeyDown = (event: KeyboardEvent) => {
         if (event.key.toLowerCase() === 'y' && event.altKey && isOwnedTabActive(runtime)) {
             event.preventDefault();
-            toggleFullScreen();
+            if (event.repeat) return;
+            const next = !focused();
+            runtime.data.zenMode = next;
+            focused(next);
+            requestAnimationFrame(() => runtime.protyle?.resize());
         }
     };
 
-    const tabHeader = runtime.model.tab.headElement;
     const blockBusyTabDrag = (event: DragEvent) => {
         if (!runtime.busy) return;
         // SiYuan snapshots custom tab data at dragstart, before the drop.
@@ -511,9 +513,7 @@ function ProtyleComponent(props: { runtime: DraftRuntime }) {
     tabHeader.addEventListener('dragstart', blockBusyTabDrag, true);
 
     onMount(() => {
-        if (!divProtyle || !rootContainer || runtime.disposed) return;
-        rootContainer.classList.toggle('fullscreen', runtime.data.zenMode === true);
-        const protyle = new Protyle(app, divProtyle, {
+        const protyle = new Protyle(app, editorHost, {
             blockId: runtime.data.blockId,
             render: {
                 background: false,
@@ -541,34 +541,56 @@ function ProtyleComponent(props: { runtime: DraftRuntime }) {
 
     onCleanup(() => {
         tabHeader.removeEventListener('dragstart', blockBusyTabDrag, true);
+        tabHeader.classList.remove('fmisc-quick-draft-focus-tab');
         document.removeEventListener('keydown', handleKeyDown);
         cleanupRuntime(runtime);
     });
 
-    return <div class="container" ref={rootContainer} style="height: 100%; display: flex; flex-direction: column;">
-        <div style="flex: 1; min-height: 0;" ref={divProtyle} />
-        <div style="display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-top: 1px solid var(--b3-border-color);">
+    const actionDescription = () => getFinishModeDescription({ finishMode: finishMode(), appendState: appendState() });
+
+    return <div class="fmisc-quick-draft" classList={{ 'fmisc-quick-draft--focused': focused() }}>
+        <div class="fmisc-quick-draft__editor" ref={editorHost} />
+        <Show when={notice()}>
+            <div class="fmisc-quick-draft__notice" role="status">{notice()}</div>
+        </Show>
+        <div class="fmisc-quick-draft__footer">
+            <label class="fmisc-quick-draft__policy" title={actionDescription()}>
+                <span aria-hidden="true">本稿</span>
+                <strong aria-hidden="true">{FINISH_MODE_OPTIONS[finishMode()]}</strong>
+                <svg aria-hidden="true"><use href="#iconDown" /></svg>
+                <select
+                    aria-label="本稿完成时如何处理"
+                    aria-description={actionDescription()}
+                    disabled={busy() || appendState() !== 'none'}
+                    onChange={event => {
+                        const next = normalizeFinishMode(event.currentTarget.value);
+                        // The host serializes this data when moving or restoring the tab.
+                        runtime.data.finishMode = next;
+                        finishMode(next);
+                    }}
+                >
+                    <For each={Object.entries(FINISH_MODE_OPTIONS)}>
+                        {([mode, label]) => <option value={mode} selected={mode === finishMode()}>{label}</option>}
+                    </For>
+                </select>
+            </label>
             <button
-                class="b3-button b3-button--outline"
-                title="点击修改文档标题"
+                type="button"
+                class="fmisc-quick-draft__rename"
+                title="修改草稿标题"
+                aria-label="修改草稿标题"
                 disabled={busy()}
                 onClick={() => { void renameDraft(runtime); }}
-                style="max-width: 36%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
             >
-                {title() || '草稿'}
+                <svg aria-hidden="true"><use href="#iconEdit" /></svg>
             </button>
-            <span style="flex: 1; min-width: 80px; color: var(--b3-theme-on-surface-light); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                {getFinishModeDescription({ finishMode: runtime.data.finishMode, appendState: appendState() })}
-            </span>
-            <Show when={notice()}>
-                <span style="color: var(--b3-theme-error); font-size: 12px;">{notice()}</span>
-            </Show>
             <button
-                class="b3-button b3-button--text"
+                type="button"
+                class="fmisc-quick-draft__finish"
                 disabled={busy() || !ready()}
                 onClick={() => { void finishDraft(runtime); }}
             >
-                {getFinishActionLabel({ finishMode: runtime.data.finishMode, appendState: appendState() })}
+                {getFinishActionLabel({ finishMode: finishMode(), appendState: appendState() })}
             </button>
         </div>
     </div>;
@@ -676,6 +698,7 @@ export const disposeTabs = (plugin: FMiscPlugin) => {
 
 export const declareModuleConfig: IFuncModule['declareModuleConfig'] = {
     key: 'quick-draft',
+    title: 'Quick Draft',
     load: (data: any) => {
         if (!data || typeof data !== 'object') return;
         data.box && (DEFAULT_BOX = data.box);
@@ -686,8 +709,8 @@ export const declareModuleConfig: IFuncModule['declareModuleConfig'] = {
     items: [
         {
             key: 'box',
-            title: 'Quick Draft 默认笔记本',
-            description: 'Quick Draft 存放草稿的默认笔记本；未配置或笔记本未打开时使用第一个已打开笔记本',
+            title: '默认笔记本',
+            description: '草稿建在该笔记本的今日日记下；未填或未打开时用第一个已打开的笔记本。',
             type: 'textinput',
             get: () => DEFAULT_BOX,
             set: (value: string) => {
@@ -696,8 +719,8 @@ export const declareModuleConfig: IFuncModule['declareModuleConfig'] = {
         },
         {
             key: 'finishMode',
-            title: '完成时行为',
-            description: '点击“完成并关闭”时如何处理草稿；决定是否追加到今日日记及是否保留草稿',
+            title: '默认完成行为',
+            description: '新草稿使用此默认值；打开后可单独调整。直接关窗只保留草稿。',
             type: 'select',
             options: FINISH_MODE_OPTIONS,
             get: () => DEFAULT_FINISH_MODE,
@@ -708,8 +731,9 @@ export const declareModuleConfig: IFuncModule['declareModuleConfig'] = {
         {
             key: 'dailyNoteTemplate',
             title: '日记插入模板',
-            description: '用于追加正文或引用到今日日记。必须包含 ${content} 占位符；其它文本会原样保留',
+            description: '追加正文或引用时，把 ${content} 替换成正文或草稿引用。',
             type: 'textarea',
+            direction: 'row',
             get: () => DEFAULT_DAILY_NOTE_TEMPLATE,
             set: (value: string) => {
                 DEFAULT_DAILY_NOTE_TEMPLATE = normalizeDailyNoteTemplate(value);
@@ -717,8 +741,8 @@ export const declareModuleConfig: IFuncModule['declareModuleConfig'] = {
         },
         {
             key: 'zenMode',
-            title: '默认 Zen 模式',
-            description: 'Quick Draft 打开时是否进入 Zen 模式',
+            title: '打开时进入聚焦模式',
+            description: '隐藏编辑器顶栏，保留页签和关闭入口。Alt+Y 可临时切换。',
             type: 'checkbox',
             get: () => DEFAULT_ZEN_MODE,
             set: (value: boolean) => {

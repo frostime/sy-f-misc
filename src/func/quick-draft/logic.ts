@@ -35,10 +35,10 @@ export interface QuickDraftAppendResult {
 export const DEFAULT_DAILY_NOTE_TEMPLATE = '${content}';
 
 export const FINISH_MODE_OPTIONS: Record<QuickDraftFinishMode, string> = {
-    keep: '仅保留草稿（不写入今日日记）',
-    discard: '删除草稿（不写入今日日记）',
-    'append-keep': '追加正文到今日日记并保留草稿',
-    reference: '在今日日记添加草稿引用并保留草稿'
+    keep: '仅保留草稿',
+    discard: '丢弃草稿',
+    'append-keep': '追加正文',
+    reference: '添加引用'
 };
 
 const FINISH_MODE_DESCRIPTIONS: Record<QuickDraftFinishMode, string> = {
