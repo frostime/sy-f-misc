@@ -15,7 +15,9 @@
         "quick-draft.test.ts",
         "../src/settings/reconcile-decision.ts",
         "../src/func/lifecycle.ts",
-        "../src/func/quick-draft/logic.ts"
+        "../src/func/quick-draft/logic.ts",
+        "../src/func/quick-draft/finish-permission.ts",
+        "../src/func/quick-draft/lifecycle-sync.ts"
     ],
     "references": []
 }

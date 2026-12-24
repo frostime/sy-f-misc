@@ -7,8 +7,8 @@
 - 分支：`fix/quick-draft`；worktree：`.worktrees/261222_quick-draft`。
 - 按 `change-based-development` SKILL 管理。
 
-阅读顺序：[TARGET-SPEC](quick-draft.TARGET-SPEC.md) → [METHOD](quick-draft.METHOD.md) → [PLAN](quick-draft.PLAN.md)。
+阅读顺序：[TARGET-SPEC](quick-draft.TARGET-SPEC.md) → [METHOD](quick-draft.METHOD.md) → [SPIKE-REPORT](quick-draft.SPIKE-REPORT.md) → [PLAN](quick-draft.PLAN.md)。
 
-范围：只修复 Quick Draft / QuickNote 并增加“完成并关闭”时的日记插入；不合并 QuickInput，不做隐藏预热窗口或 Electron 私有 API。原生关闭/移动/重载不写入或删除文档。
+范围：只修复 Quick Draft / QuickNote 并增加日记插入与基于实测信号的后台自动收尾（`pagehide` + `ping/pong` + `tabInMain` + `custom-hidden` 软隐藏）；不合并 QuickInput，不做隐藏预热窗口、自建 Electron 窗口或 `src/func/websocket` 依赖。移动页签与插件重载不写入或隐藏/删除文档。
 
 验证状态及下一步见 [PLAN](quick-draft.PLAN.md#current-phase)。

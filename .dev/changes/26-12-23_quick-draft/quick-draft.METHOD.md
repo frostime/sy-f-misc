@@ -47,7 +47,15 @@ scope:
 
 控件在草稿视图内部（不是全局 `#status`）。底栏的单稿选择同步到 `custom.data.finishMode`，因此页签移动后会带上当前选择，不改全局设置。
 
-原生关窗待定。思源 3.8.0 的[独立窗口关闭流程](https://github.com/siyuan-note/siyuan/blob/v3.8.0/app/src/window/closeWin.ts)会等待插件卸载，再通知主进程销毁窗口；公开 `onunload` 不携带关窗原因，也不能取消销毁。本机 3.8.10 的独立窗口从内部 `siyuan-save-close` 进入宿主关闭流程，只等待工作空间保存，不调用插件的 `onunload`。不能用卸载代替用户的关闭意图；在有可靠入口之前，保留原有显式完成动作。
+独立窗口原生关窗收尾依据见 [SPIKE-REPORT](quick-draft.SPIKE-REPORT.md)：
+
+- **不使用**自建 Electron 窗口、`src/func/websocket` 或思源私有关窗 IPC，也不另存正文临时文件。
+- **元数据协调器**（`startMainLifecycleCoordinator`，随 `registerTab` 启动、随 `disposeTabs` 销毁）：
+  - 存储路径：`/data/storage/${pluginName}/quick-draft-pending.json`（独立于 `plugin.saveData()`）。
+  - 协议：`lifecycle-sync.ts` 使用 `BroadcastChannel("${pluginName}/quick-draft/lifecycle")` 传递 `update` / `settled` / `pagehide` / `tab_destroy` / `ping` / `pong`；主窗自身视图更新走进程内直接调用（同一 `BroadcastChannel` 实例不会自收消息）。
+  - 触发与护栏：`pagehide` 后等待 `1200ms` 宽限期，或仅在有活跃 `open` 记录时每 `15s` `ping` 探测（连续 2 次超时）；通过 `shouldAutoFinalizeDraft` 确认 `enabled`、`state === 'open'`、`appendState === 'none'`、不在 `getAllTabs()`、近 `10s` 无 `tab_destroy`、且无并发执行。
+  - `discard` 软隐藏：`/api/attr/setBlockAttrs` 设 `custom-hidden: "true"` 并持久化 `hidden-pending-delete`；下次主窗加载且功能启用时执行 `removeDocByID` 清理。
+  - 显式 `finishDraft` 与后台 `attemptAutoFinalize` 共用 `appendDraftToDailyNote`，确保模板替换、事务解析与 `block-ref` DOM 验证完全一致。
 
 `finishDraft(runtime)`：
 
