@@ -45,7 +45,17 @@ scope:
 
 ## 3. 完成并关闭
 
-控件在草稿视图内部（不是全局 `#status`），修改标题、说明、提示、完成按钮共享 `DraftRuntime` 与 Solid 信号。Zen 的 `fullscreen` 加在包含编辑器与操作栏的根容器上。
+控件在草稿视图内部（不是全局 `#status`）。底栏的单稿选择同步到 `custom.data.finishMode`，因此页签移动后会带上当前选择，不改全局设置。
+
+独立窗口原生关窗收尾依据见 [SPIKE-REPORT](quick-draft.SPIKE-REPORT.md)：
+
+- **不使用**自建 Electron 窗口、`src/func/websocket` 或思源私有关窗 IPC，也不另存正文临时文件。
+- **元数据协调器**（`startMainLifecycleCoordinator`，随 `registerTab` 启动、随 `disposeTabs` 销毁）：
+  - 存储路径：`/data/storage/${pluginName}/quick-draft-pending.json`（独立于 `plugin.saveData()`）。
+  - 协议：`lifecycle-sync.ts` 使用 `BroadcastChannel("${pluginName}/quick-draft/lifecycle")` 传递 `update` / `settled` / `pagehide` / `tab_destroy` / `ping` / `pong`；主窗自身视图更新走进程内直接调用（同一 `BroadcastChannel` 实例不会自收消息）。
+  - 触发与护栏：`pagehide` 后等待 `1200ms` 宽限期，或仅在有活跃 `open` 记录时每 `15s` `ping` 探测（连续 2 次超时）；通过 `shouldAutoFinalizeDraft` 确认 `enabled`、`state === 'open'`、`appendState === 'none'`、不在 `getAllTabs()`、近 `10s` 无 `tab_destroy`、且无并发执行。
+  - `discard` 软隐藏：`/api/attr/setBlockAttrs` 设 `custom-hidden: "true"` 并持久化 `hidden-pending-delete`；下次主窗加载且功能启用时执行 `removeDocByID` 清理。
+  - 显式 `finishDraft` 与后台 `attemptAutoFinalize` 共用 `appendDraftToDailyNote`，确保模板替换、事务解析与 `block-ref` DOM 验证完全一致。
 
 `finishDraft(runtime)`：
 
@@ -71,10 +81,10 @@ scope:
 
 ## 4. 标题、焦点与界面
 
-- `renameDraft`：先用自建 `Dialog` 安全输入框（`input.value = initialTitle`，不拼 HTML），用户确认后调用 `/api/filetree/renameDocByID` 并检查完整响应 `code`；成功后 `/api/block/getBlockInfo` 读回 `rootTitle`，更新 `custom.tab.updateTitle`、本地标题、`data.initialTitle` 与信号。读回失败提示刷新失败，不误报重命名失败。
+- `renameDraft`：先用自建 `Dialog` 安全输入框（`input.value = initialTitle`，不拼 HTML），用户确认后调用 `/api/filetree/renameDocByID` 并检查完整响应 `code`；成功后 `/api/block/getBlockInfo` 读回 `rootTitle`，更新 `custom.tab.updateTitle`、本地标题和 `data.initialTitle`。读回失败提示刷新失败，不误报重命名失败。
 - `Dialog` 的 `destroyCallback` 与确认/取消统一走 idempotent `finish`，避免关闭 X 时 Promise 悬挂。
 - Protyle 构造放 `onMount`；`after(editor)` 内检查未销毁，把 editor 推入 `custom.editors`，设置 ready，并在 `isOwnedTabActive`（页签头 `.item--focus`）时聚焦首个可编辑块或 `focus()`。
-- `Alt+Y` 仅对激活草稿切换根容器 `.fullscreen`；初始 `zenMode` 同样作用于根容器，操作栏不被覆盖。
+- `Alt+Y` 切换模块自己的聚焦类；不移动或重建 Protyle。`quick-draft.scss` 只隐藏该编辑器的面包屑顶栏；仅在独立窗口只有一个草稿页签时弱化其外观并隐藏冗余操作，不隐藏页签行或关窗入口。
 - 清理时移除 keydown 监听、销毁 Protyle、移除 editors。
 
 ## 5. 测试与兼容

@@ -21,8 +21,10 @@ updated: 2026-12-23
    - 类型检查无 Quick Draft 新诊断；基线已有 7 条无关诊断未变化。
    - 生产 `vite build` 通过（含外部模块与打包）。
 4. **真实思源验收与 PR** `[I10]` **<< CURRENT**
-   - PR [#52](https://github.com/frostime/sy-f-misc/pull/52) 已开放；工作树已修订多段引用验证、禁用后的写入、忙时拖动及未激活页签清理。修订尚未推送。
+   - PR [#52](https://github.com/frostime/sy-f-misc/pull/52) 已开放；`6e3a375` 已推送并合入 `quasi-main`。桌面试用指出旧版的聚焦布局、设置排版和必须显式完成的问题。
    - 已在隔离的思源 3.8.10 内核中验证创建草稿、导出 Markdown、多段模板追加和引用读回；未在已启动的用户工作空间部署或测试。
+   - 交互修订在 `fix/quick-draft` 工作树（`a4489ac`）：按原型调整聚焦、设置排版、底栏和单稿处置选择。
+   - 已完成 SiYuan 3.8.10 真机 Spike（见 [SPIKE-REPORT](quick-draft.SPIKE-REPORT.md)），实测确认 `pagehide`、`tab_destroy`、`getAllTabs()`、`BroadcastChannel ping/pong` 与 `custom-hidden` 的真实行为，并据此在工作树实现主窗口后台收尾协调器（`lifecycle-sync.ts` + `index.tsx`）。
 
 ## Current Phase
 

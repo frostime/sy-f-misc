@@ -3,6 +3,11 @@ import test from 'node:test';
 
 import { answerDraftWritePermission, requestDraftWritePermission } from '../src/func/quick-draft/finish-permission.js';
 import {
+    normalizePendingDraftRecords,
+    pendingStoragePath,
+    shouldAutoFinalizeDraft
+} from '../src/func/quick-draft/lifecycle-sync.js';
+import {
     buildQuickDraftChildPath,
     buildQuickDraftReference,
     DEFAULT_DAILY_NOTE_TEMPLATE,
@@ -148,4 +153,125 @@ test('Quick Draft finish descriptions reflect append lock state', () => {
         getFinishModeDescription({ finishMode: 'append-keep', appendState: 'done' }),
         /草稿已保留/
     );
+});
+
+test('Quick Draft lifecycle auto-finalize guard blocks drag, disable, lock, and hidden records', () => {
+    const baseRecord = {
+        blockId: '20261224180000-abcdefg',
+        finishMode: 'append-keep' as const,
+        dailyNoteTemplate: '${content}',
+        appendState: 'none' as const,
+        state: 'open' as const,
+        updatedAt: 1000
+    };
+
+    assert.equal(shouldAutoFinalizeDraft({
+        record: baseRecord,
+        isEnabled: true,
+        isTabInMain: false,
+        sawTabDestroyRecently: false,
+        inFlight: false,
+        reason: 'pagehide'
+    }), true);
+
+    assert.equal(shouldAutoFinalizeDraft({
+        record: baseRecord,
+        isEnabled: false,
+        isTabInMain: false,
+        sawTabDestroyRecently: false,
+        inFlight: false,
+        reason: 'pagehide'
+    }), false);
+
+    assert.equal(shouldAutoFinalizeDraft({
+        record: baseRecord,
+        isEnabled: true,
+        isTabInMain: true,
+        sawTabDestroyRecently: false,
+        inFlight: false,
+        reason: 'ping-timeout'
+    }), false);
+
+    assert.equal(shouldAutoFinalizeDraft({
+        record: baseRecord,
+        isEnabled: true,
+        isTabInMain: false,
+        sawTabDestroyRecently: true,
+        inFlight: false,
+        reason: 'pagehide'
+    }), false);
+
+    assert.equal(shouldAutoFinalizeDraft({
+        record: { ...baseRecord, appendState: 'unknown' },
+        isEnabled: true,
+        isTabInMain: false,
+        sawTabDestroyRecently: false,
+        inFlight: false,
+        reason: 'pagehide'
+    }), false);
+
+    assert.equal(shouldAutoFinalizeDraft({
+        record: { ...baseRecord, state: 'hidden-pending-delete' },
+        isEnabled: true,
+        isTabInMain: false,
+        sawTabDestroyRecently: false,
+        inFlight: false,
+        reason: 'ping-timeout'
+    }), false);
+
+    assert.equal(shouldAutoFinalizeDraft({
+        record: baseRecord,
+        isEnabled: true,
+        isTabInMain: false,
+        sawTabDestroyRecently: false,
+        inFlight: true,
+        reason: 'pagehide'
+    }), false);
+});
+
+test('Quick Draft pending records normalize safely and keep storage outside petal/', () => {
+    assert.equal(
+        pendingStoragePath('sy-f-misc'),
+        '/data/storage/sy-f-misc/quick-draft-pending.json'
+    );
+    assert.deepEqual(normalizePendingDraftRecords([
+        {
+            blockId: 'doc-1',
+            finishMode: 'discard',
+            dailyNoteTemplate: '### Note\n${content}',
+            appendState: 'none',
+            state: 'hidden-pending-delete',
+            updatedAt: 42
+        },
+        {
+            blockId: 'doc-1',
+            finishMode: 'keep'
+        },
+        {
+            blockId: 'doc-2',
+            finishMode: 'invalid-mode',
+            appendState: 'weird',
+            state: 'unknown-state'
+        },
+        null,
+        { finishMode: 'keep' }
+    ]), [
+        {
+            blockId: 'doc-1',
+            finishMode: 'discard',
+            dailyNoteTemplate: '### Note\n${content}',
+            appendState: 'none',
+            state: 'hidden-pending-delete',
+            updatedAt: 42
+        },
+        {
+            blockId: 'doc-2',
+            finishMode: 'keep',
+            dailyNoteTemplate: '${content}',
+            appendState: 'none',
+            state: 'open',
+            updatedAt: 0
+        }
+    ]);
+    assert.deepEqual(normalizePendingDraftRecords('bad'), []);
 });

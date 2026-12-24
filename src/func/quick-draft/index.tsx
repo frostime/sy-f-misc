@@ -6,7 +6,8 @@
  * @LastEditTime : 2025-06-13 12:53:35
  * @Description  : 
  */
-import { createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, For, onCleanup, onMount, Show } from "solid-js";
+import { createSignalRef } from "@frostime/solid-signal-ref";
 import {
     confirm,
     Dialog,
@@ -33,6 +34,17 @@ import type FMiscPlugin from "@/index";
 import { defaultConstants, userConst } from "../shared-configs";
 import { answerDraftWritePermission, requestDraftWritePermission } from "./finish-permission";
 import {
+    lifecycleChannelName,
+    normalizePendingDraftRecords,
+    pendingStoragePath,
+    postLifecycleMessage,
+    shouldAutoFinalizeDraft,
+    type LifecycleMessage,
+    type LifecycleTriggerReason,
+    type PendingDraftRecord
+} from "./lifecycle-sync";
+import "./quick-draft.scss";
+import {
     buildQuickDraftChildPath,
     buildQuickDraftReference,
     DEFAULT_DAILY_NOTE_TEMPLATE as BUILTIN_DAILY_NOTE_TEMPLATE,
@@ -58,6 +70,11 @@ import {
 const NEW_CARD_WINDOW_TYPE = "new-card-window";
 const COMMAND_KEY = "openQuickDraftWindow";
 const MENU_KEY = "QuickDraft";
+const PAGEHIDE_GRACE_MS = 1200;
+const TAB_DESTROY_SUPPRESS_MS = 10000;
+const WATCHDOG_INTERVAL_MS = 15000;
+const PING_TIMEOUT_MS = 4000;
+const REQUIRED_PING_MISSES = 2;
 
 let DEFAULT_BOX = '';
 let DEFAULT_ZEN_MODE = true;
@@ -69,6 +86,19 @@ let transferBlockId: string | null = null;
 
 const tabRegistrations = new WeakMap<FMiscPlugin, (() => void) | undefined>();
 const views = new Map<Custom, DraftRuntime>();
+let mainCoordinator: DraftLifecycleCoordinator | undefined;
+
+interface DraftLifecycleCoordinator {
+    dispose: () => void;
+    trackDraft: (record: Omit<PendingDraftRecord, 'state' | 'updatedAt'>) => void;
+    updateDraft: (payload: {
+        blockId: string;
+        finishMode: QuickDraftFinishMode;
+        dailyNoteTemplate: string;
+        appendState: QuickDraftAppendState;
+    }) => void;
+    settleDraft: (blockId: string, appendState: QuickDraftAppendState, remove: boolean) => void;
+}
 
 interface DraftRuntime {
     plugin: FMiscPlugin;
@@ -80,7 +110,6 @@ interface DraftRuntime {
     disposed: boolean;
     busy: boolean;
     renderDispose?: () => void;
-    setTitle?: (title: string) => void;
     setBusy?: (busy: boolean) => void;
     setReady?: (ready: boolean) => void;
     setNotice?: (notice: string) => void;
@@ -142,7 +171,6 @@ const renameDraft = async (runtime: DraftRuntime) => {
             runtime.data.initialTitle = normalizedTitle;
             if (!runtime.disposed) {
                 runtime.model.tab?.updateTitle(normalizedTitle);
-                runtime.setTitle?.(normalizedTitle);
             }
         } else if (!runtime.disposed) {
             showMessage('标题已修改，但刷新页签标题失败', 4000, 'error');
@@ -235,6 +263,443 @@ const verifyInsertedReference = async (blockId: string, draftId: string): Promis
     return findQuickDraftReferenceBlockId(response.data.dom, draftId) === blockId;
 };
 
+const isDraftDocEmpty = async (blockId: string): Promise<boolean> => {
+    const response = await request('/api/export/exportMdContent', {
+        id: blockId,
+        addTitle: false,
+        yfm: false
+    }, 'response');
+    if (!response || response.code !== 0) {
+        return false;
+    }
+    const content = response.data?.content;
+    return typeof content !== 'string' || !content.trim();
+};
+
+const hideDraftDocument = async (blockId: string) => {
+    const response = await request('/api/attr/setBlockAttrs', {
+        id: blockId,
+        attrs: { 'custom-hidden': 'true' }
+    }, 'response');
+    if (!response || response.code !== 0) {
+        throw new Error(`隐藏草稿失败：${response?.msg || '未知错误'}`);
+    }
+};
+
+const readPendingFile = async (path: string): Promise<PendingDraftRecord[]> => {
+    try {
+        const response = await fetch('/api/file/getFile', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path })
+        });
+        if (!response.ok) return [];
+        const text = await response.text();
+        if (!text.trim()) return [];
+        return normalizePendingDraftRecords(JSON.parse(text));
+    } catch {
+        return [];
+    }
+};
+
+const writePendingFile = async (path: string, records: PendingDraftRecord[]): Promise<void> => {
+    const formData = new FormData();
+    formData.append('path', path);
+    formData.append('isDir', 'false');
+    formData.append('modTime', Math.floor(Date.now() / 1000).toString());
+    formData.append(
+        'file',
+        new Blob([JSON.stringify(records, null, 2)], { type: 'application/json' }),
+        'quick-draft-pending.json'
+    );
+    const response = await fetch('/api/file/putFile', {
+        method: 'POST',
+        body: formData
+    });
+    if (!response.ok) {
+        throw new Error(`保存待处理草稿清单失败：HTTP ${response.status}`);
+    }
+};
+
+const isBlockOpenInMainWindow = (plugin: FMiscPlugin, blockId: string): boolean => {
+    if (!blockId) return false;
+    const tabs = getAllTabs(plugin.name + NEW_CARD_WINDOW_TYPE);
+    for (const tab of tabs) {
+        const modelBlockId = (tab?.model as Custom | undefined)?.data?.blockId;
+        if (modelBlockId === blockId) return true;
+        const initRaw = tab?.headElement?.getAttribute?.('data-initdata');
+        if (initRaw) {
+            try {
+                const parsed = JSON.parse(initRaw);
+                if (parsed?.data?.blockId === blockId) return true;
+            } catch {
+                // ignore malformed initdata
+            }
+        }
+    }
+    return false;
+};
+
+const sendLifecycleFromView = (plugin: FMiscPlugin, message: LifecycleMessage) => {
+    if (getFrontend() === 'desktop') {
+        if (!mainCoordinator) return;
+        if (message.type === 'update') {
+            mainCoordinator.updateDraft(message);
+        } else if (message.type === 'settled') {
+            mainCoordinator.settleDraft(message.blockId, message.appendState, message.remove);
+        }
+        return;
+    }
+    try {
+        postLifecycleMessage(plugin.name, message);
+    } catch (error) {
+        console.warn('[quick-draft] post lifecycle message failed', error);
+    }
+};
+
+const appendDraftToDailyNote = async (options: {
+    blockId: string;
+    mode: 'append-keep' | 'reference';
+    dailyNoteTemplate: string;
+    beforeAppend: () => Promise<boolean>;
+    onAppendState: (state: QuickDraftAppendState) => void;
+}): Promise<{ ok: true } | { ok: false; aborted?: boolean; message?: string }> => {
+    const { blockId, mode, dailyNoteTemplate, beforeAppend, onAppendState } = options;
+    const payload = mode === 'reference'
+        ? buildQuickDraftReference(blockId)
+        : await exportDraftMarkdown(blockId);
+
+    const rendered = renderDailyNoteTemplate(dailyNoteTemplate, payload);
+    if (rendered === null) {
+        throw new Error('日记插入模板必须包含 ${content} 占位符，且插入内容不能为空');
+    }
+    const notebook = await resolveDraftNotebook(blockId);
+    if (!(await beforeAppend())) {
+        return { ok: false, aborted: true };
+    }
+
+    onAppendState('unknown');
+    const appendResponse = await request('/api/block/appendDailyNoteBlock', {
+        notebook,
+        dataType: 'markdown',
+        data: rendered
+    }, 'response');
+    if (!appendResponse || appendResponse.code !== 0) {
+        onAppendState('none');
+        throw new Error(`追加到今日日记失败：${appendResponse?.msg || '未知错误'}`);
+    }
+
+    const inserted = extractQuickDraftAppendResult(appendResponse);
+    const unconfirmed = '追加结果未确认，请检查今日日记；草稿已保留';
+    const referenceUnconfirmed = '引用插入结果未确认，请检查今日日记；草稿已保留';
+    if (!inserted) throw new Error(unconfirmed);
+
+    let insertedBlockId = inserted.blockId;
+    if (mode === 'reference') {
+        // SiYuan returns the first block's ID but includes every inserted block in the operation DOM.
+        const referenceBlockId = inserted.blockDOM && findQuickDraftReferenceBlockId(inserted.blockDOM, blockId);
+        if (!referenceBlockId) throw new Error(referenceUnconfirmed);
+        insertedBlockId = referenceBlockId;
+    }
+    if (!(await verifyAppendedBlock(insertedBlockId, inserted.parentId))) {
+        throw new Error(unconfirmed);
+    }
+    if (mode === 'reference' && !(await verifyInsertedReference(insertedBlockId, blockId))) {
+        throw new Error(referenceUnconfirmed);
+    }
+
+    onAppendState('done');
+    return { ok: true };
+};
+
+const startMainLifecycleCoordinator = (plugin: FMiscPlugin): DraftLifecycleCoordinator => {
+    const storagePath = pendingStoragePath(plugin.name);
+    const channel = new BroadcastChannel(lifecycleChannelName(plugin.name));
+    const records = new Map<string, PendingDraftRecord>();
+    const activeSessionIds = new Set<string>();
+    const inFlight = new Set<string>();
+    const lastTabDestroyAt = new Map<string, number>();
+    const pagehideTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const pingMisses = new Map<string, number>();
+    const pendingPings = new Map<string, { blockId: string; timer: ReturnType<typeof setTimeout> }>();
+    let watchdogTimer: ReturnType<typeof setInterval> | undefined;
+    let disposed = false;
+    let saveChain: Promise<void> = Promise.resolve();
+
+    const persist = () => {
+        const snapshot = Array.from(records.values());
+        saveChain = saveChain
+            .then(() => writePendingFile(storagePath, snapshot))
+            .catch(error => console.warn('[quick-draft] persist pending drafts failed', error));
+    };
+
+    const clearPagehideTimer = (blockId: string) => {
+        const timer = pagehideTimers.get(blockId);
+        if (timer) {
+            clearTimeout(timer);
+            pagehideTimers.delete(blockId);
+        }
+    };
+
+    const syncWatchdog = () => {
+        if (disposed || activeSessionIds.size === 0) {
+            if (watchdogTimer) {
+                clearInterval(watchdogTimer);
+                watchdogTimer = undefined;
+            }
+            return;
+        }
+        if (watchdogTimer) return;
+        watchdogTimer = setInterval(() => {
+            if (disposed) return;
+            for (const blockId of Array.from(activeSessionIds)) {
+                const record = records.get(blockId);
+                if (!record || record.state !== 'open' || record.appendState !== 'none') {
+                    activeSessionIds.delete(blockId);
+                    continue;
+                }
+                if (inFlight.has(blockId) || pagehideTimers.has(blockId)) continue;
+                if (isBlockOpenInMainWindow(plugin, blockId)) {
+                    pingMisses.delete(blockId);
+                    continue;
+                }
+                const lastDestroy = lastTabDestroyAt.get(blockId);
+                if (lastDestroy && Date.now() - lastDestroy < TAB_DESTROY_SUPPRESS_MS) continue;
+
+                const pingId = `${blockId}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+                const timer = setTimeout(() => {
+                    pendingPings.delete(pingId);
+                    if (disposed) return;
+                    const misses = (pingMisses.get(blockId) ?? 0) + 1;
+                    pingMisses.set(blockId, misses);
+                    if (misses >= REQUIRED_PING_MISSES) {
+                        void attemptAutoFinalize(blockId, 'ping-timeout');
+                    }
+                }, PING_TIMEOUT_MS);
+                pendingPings.set(pingId, { blockId, timer });
+                try {
+                    channel.postMessage({ type: 'ping', id: pingId, blockId } satisfies LifecycleMessage);
+                } catch {
+                    clearTimeout(timer);
+                    pendingPings.delete(pingId);
+                }
+            }
+            syncWatchdog();
+        }, WATCHDOG_INTERVAL_MS);
+    };
+
+    const attemptAutoFinalize = async (blockId: string, reason: LifecycleTriggerReason) => {
+        clearPagehideTimer(blockId);
+        const record = records.get(blockId);
+        const lastDestroy = lastTabDestroyAt.get(blockId);
+        const sawTabDestroyRecently = !!lastDestroy && Date.now() - lastDestroy < TAB_DESTROY_SUPPRESS_MS;
+        const canRun = shouldAutoFinalizeDraft({
+            record,
+            isEnabled: isQuickDraftEnabled(plugin),
+            isTabInMain: isBlockOpenInMainWindow(plugin, blockId),
+            sawTabDestroyRecently,
+            inFlight: inFlight.has(blockId),
+            reason
+        });
+        if (!canRun || !record) return;
+
+        inFlight.add(blockId);
+        activeSessionIds.delete(blockId);
+        pingMisses.delete(blockId);
+        syncWatchdog();
+
+        try {
+            if (record.finishMode === 'keep') {
+                records.delete(blockId);
+                persist();
+                return;
+            }
+            if (record.finishMode === 'discard') {
+                await hideDraftDocument(blockId);
+                if (disposed) return;
+                records.set(blockId, {
+                    ...record,
+                    state: 'hidden-pending-delete',
+                    updatedAt: Date.now()
+                });
+                persist();
+                showMessage('草稿已隐藏，将在下次启动时清理', 2500, 'info');
+                return;
+            }
+
+            if (await isDraftDocEmpty(blockId)) {
+                records.delete(blockId);
+                persist();
+                return;
+            }
+
+            const result = await appendDraftToDailyNote({
+                blockId,
+                mode: record.finishMode,
+                dailyNoteTemplate: record.dailyNoteTemplate,
+                beforeAppend: async () => !disposed && isQuickDraftEnabled(plugin) && !isBlockOpenInMainWindow(plugin, blockId),
+                onAppendState: state => {
+                    const current = records.get(blockId);
+                    if (!current) return;
+                    records.set(blockId, { ...current, appendState: state, updatedAt: Date.now() });
+                    persist();
+                }
+            });
+            if (result.ok) {
+                records.delete(blockId);
+                persist();
+                showMessage(
+                    record.finishMode === 'reference'
+                        ? '已在今日日记添加草稿引用（草稿已保留）'
+                        : '已将草稿正文追加到今日日记（草稿已保留）',
+                    3000,
+                    'info'
+                );
+            }
+        } catch (error) {
+            if (!disposed) {
+                const message = errorMessage(error);
+                showMessage(`Quick Draft 自动收尾失败，草稿已保留：${message}`, 5000, 'error');
+            }
+        } finally {
+            inFlight.delete(blockId);
+        }
+    };
+
+    const sweepHiddenDrafts = async () => {
+        if (disposed || !isQuickDraftEnabled(plugin)) return;
+        let changed = false;
+        for (const [blockId, record] of Array.from(records.entries())) {
+            if (record.state !== 'hidden-pending-delete') continue;
+            if (disposed) return;
+            try {
+                const info = await request('/api/block/getBlockInfo', { id: blockId }, 'response');
+                if (info?.code === -1) {
+                    records.delete(blockId);
+                    changed = true;
+                    continue;
+                }
+                const removed = await request('/api/filetree/removeDocByID', { id: blockId }, 'response');
+                if (removed?.code === 0) {
+                    records.delete(blockId);
+                    changed = true;
+                }
+            } catch (error) {
+                console.warn('[quick-draft] sweep hidden draft failed', blockId, error);
+            }
+        }
+        if (changed) {
+            persist();
+        }
+    };
+
+    const updateDraft: DraftLifecycleCoordinator['updateDraft'] = ({ blockId, finishMode, dailyNoteTemplate, appendState }) => {
+        if (!blockId || disposed) return;
+        clearPagehideTimer(blockId);
+        pingMisses.delete(blockId);
+        const prev = records.get(blockId);
+        if (prev?.state === 'hidden-pending-delete') return;
+        const next: PendingDraftRecord = {
+            blockId,
+            finishMode,
+            dailyNoteTemplate,
+            appendState,
+            state: 'open',
+            updatedAt: Date.now()
+        };
+        records.set(blockId, next);
+        if (appendState === 'none') {
+            activeSessionIds.add(blockId);
+        } else {
+            activeSessionIds.delete(blockId);
+        }
+        persist();
+        syncWatchdog();
+    };
+
+    const settleDraft: DraftLifecycleCoordinator['settleDraft'] = (blockId, appendState, remove) => {
+        if (!blockId || disposed) return;
+        clearPagehideTimer(blockId);
+        pingMisses.delete(blockId);
+        activeSessionIds.delete(blockId);
+        if (remove) {
+            records.delete(blockId);
+        } else {
+            const prev = records.get(blockId);
+            if (prev) {
+                records.set(blockId, { ...prev, appendState, updatedAt: Date.now() });
+            }
+        }
+        persist();
+        syncWatchdog();
+    };
+
+    channel.onmessage = ({ data }: MessageEvent<LifecycleMessage>) => {
+        if (disposed || !data || typeof data !== 'object') return;
+        if (data.type === 'pong') {
+            const entry = pendingPings.get(data.id);
+            if (entry) {
+                clearTimeout(entry.timer);
+                pendingPings.delete(data.id);
+            }
+            clearPagehideTimer(data.blockId);
+            pingMisses.delete(data.blockId);
+            return;
+        }
+        if (data.type === 'update') {
+            updateDraft(data);
+            return;
+        }
+        if (data.type === 'settled') {
+            settleDraft(data.blockId, data.appendState, data.remove);
+            return;
+        }
+        if (data.type === 'tab_destroy') {
+            lastTabDestroyAt.set(data.blockId, Date.now());
+            clearPagehideTimer(data.blockId);
+            return;
+        }
+        if (data.type === 'pagehide') {
+            if (!records.has(data.blockId)) return;
+            clearPagehideTimer(data.blockId);
+            const timer = setTimeout(() => {
+                pagehideTimers.delete(data.blockId);
+                void attemptAutoFinalize(data.blockId, 'pagehide');
+            }, PAGEHIDE_GRACE_MS);
+            pagehideTimers.set(data.blockId, timer);
+        }
+    };
+
+    // Load persisted metadata (do not auto-finalize stale 'open' docs from previous app runs).
+    void readPendingFile(storagePath).then(loaded => {
+        if (disposed) return;
+        for (const rec of loaded) {
+            if (!records.has(rec.blockId)) {
+                records.set(rec.blockId, rec);
+            }
+        }
+        void sweepHiddenDrafts();
+    });
+
+    return {
+        dispose: () => {
+            disposed = true;
+            if (watchdogTimer) {
+                clearInterval(watchdogTimer);
+                watchdogTimer = undefined;
+            }
+            for (const timer of pagehideTimers.values()) clearTimeout(timer);
+            pagehideTimers.clear();
+            for (const entry of pendingPings.values()) clearTimeout(entry.timer);
+            pendingPings.clear();
+            channel.close();
+        },
+        trackDraft: record => updateDraft(record),
+        updateDraft,
+        settleDraft
+    };
+};
+
 const finishDraft = async (runtime: DraftRuntime) => {
     if (runtime.busy || runtime.disposed) return;
     if (!runtime.ready || !runtime.protyle) {
@@ -287,6 +752,12 @@ const finishDraft = async (runtime: DraftRuntime) => {
         if (runtime.disposed || !isRuntimeOwned(runtime)) return;
 
         if (mode === 'keep') {
+            sendLifecycleFromView(runtime.plugin, {
+                type: 'settled',
+                blockId: data.blockId,
+                appendState: data.appendState,
+                remove: true
+            });
             closeOwnedTab(runtime);
             return;
         }
@@ -294,60 +765,45 @@ const finishDraft = async (runtime: DraftRuntime) => {
             await requireDraftWritePermission(runtime.plugin);
             if (!isRuntimeOwned(runtime)) return;
             await removeDraftDocument(data.blockId);
+            sendLifecycleFromView(runtime.plugin, {
+                type: 'settled',
+                blockId: data.blockId,
+                appendState: data.appendState,
+                remove: true
+            });
             closeOwnedTab(runtime);
             return;
         }
 
-        let payload: string;
-        if (mode === 'reference') {
-            payload = buildQuickDraftReference(data.blockId);
-        } else {
-            payload = await exportDraftMarkdown(data.blockId);
-        }
+        const result = await appendDraftToDailyNote({
+            blockId: data.blockId,
+            mode,
+            dailyNoteTemplate: data.dailyNoteTemplate,
+            beforeAppend: async () => {
+                if (!isRuntimeOwned(runtime)) return false;
+                await requireDraftWritePermission(runtime.plugin);
+                return isRuntimeOwned(runtime);
+            },
+            onAppendState: state => {
+                data.appendState = state;
+                runtime.setAppendState?.(state);
+                sendLifecycleFromView(runtime.plugin, {
+                    type: 'update',
+                    blockId: data.blockId,
+                    finishMode: data.finishMode,
+                    dailyNoteTemplate: data.dailyNoteTemplate,
+                    appendState: state
+                });
+            }
+        });
+        if (!result.ok) return;
 
-        const rendered = renderDailyNoteTemplate(data.dailyNoteTemplate, payload);
-        if (rendered === null) {
-            throw new Error('日记插入模板必须包含 ${content} 占位符，且插入内容不能为空');
-        }
-        const notebook = await resolveDraftNotebook(data.blockId);
-        if (!isRuntimeOwned(runtime)) return;
-        await requireDraftWritePermission(runtime.plugin);
-        if (!isRuntimeOwned(runtime)) return;
-
-        data.appendState = 'unknown';
-        runtime.setAppendState?.('unknown');
-        const appendResponse = await request('/api/block/appendDailyNoteBlock', {
-            notebook,
-            dataType: 'markdown',
-            data: rendered
-        }, 'response');
-        if (!appendResponse || appendResponse.code !== 0) {
-            data.appendState = 'none';
-            runtime.setAppendState?.('none');
-            throw new Error(`追加到今日日记失败：${appendResponse?.msg || '未知错误'}`);
-        }
-
-        const inserted = extractQuickDraftAppendResult(appendResponse);
-        const unconfirmed = '追加结果未确认，请检查今日日记；草稿已保留';
-        const referenceUnconfirmed = '引用插入结果未确认，请检查今日日记；草稿已保留';
-        if (!inserted) throw new Error(unconfirmed);
-
-        let insertedBlockId = inserted.blockId;
-        if (mode === 'reference') {
-            // SiYuan returns the first block's ID but includes every inserted block in the operation DOM.
-            const referenceBlockId = inserted.blockDOM && findQuickDraftReferenceBlockId(inserted.blockDOM, data.blockId);
-            if (!referenceBlockId) throw new Error(referenceUnconfirmed);
-            insertedBlockId = referenceBlockId;
-        }
-        if (!(await verifyAppendedBlock(insertedBlockId, inserted.parentId))) {
-            throw new Error(unconfirmed);
-        }
-        if (mode === 'reference' && !(await verifyInsertedReference(insertedBlockId, data.blockId))) {
-            throw new Error(referenceUnconfirmed);
-        }
-
-        data.appendState = 'done';
-        runtime.setAppendState?.('done');
+        sendLifecycleFromView(runtime.plugin, {
+            type: 'settled',
+            blockId: data.blockId,
+            appendState: 'done',
+            remove: true
+        });
         if (!runtime.disposed && isRuntimeOwned(runtime)) {
             closeOwnedTab(runtime);
         }
@@ -469,39 +925,41 @@ const focusDraftEditor = (runtime: DraftRuntime, editor: Protyle) => {
 
 function ProtyleComponent(props: { runtime: DraftRuntime }) {
     const runtime = props.runtime;
-    const [title, setTitle] = createSignal(runtime.title);
-    const [busy, setBusy] = createSignal(runtime.busy);
-    const [ready, setReady] = createSignal(runtime.ready);
-    const [appendState, setAppendState] = createSignal(runtime.data.appendState);
-    const [notice, setNotice] = createSignal(
+    const busy = createSignalRef(runtime.busy);
+    const ready = createSignalRef(runtime.ready);
+    const focused = createSignalRef(runtime.data.zenMode);
+    const finishMode = createSignalRef(runtime.data.finishMode);
+    const appendState = createSignalRef(runtime.data.appendState);
+    const notice = createSignalRef(
         runtime.data.appendState === 'unknown'
             ? '上次追加结果未确认，请检查今日日记；草稿已保留。'
             : runtime.data.appendState === 'done'
                 ? '已追加到今日日记，草稿已保留。'
                 : ''
     );
-    let divProtyle: HTMLDivElement | undefined;
-    let rootContainer: HTMLDivElement | undefined;
+    let editorHost!: HTMLDivElement;
 
-    runtime.setTitle = setTitle;
-    runtime.setBusy = setBusy;
-    runtime.setReady = setReady;
-    runtime.setAppendState = setAppendState;
-    runtime.setNotice = setNotice;
+    runtime.setBusy = busy;
+    runtime.setReady = ready;
+    runtime.setAppendState = appendState;
+    runtime.setNotice = notice;
 
-    const toggleFullScreen = (flag?: boolean) => {
-        if (!rootContainer) return;
-        rootContainer.classList.toggle('fullscreen', flag);
-    };
+    const tabHeader = runtime.model.tab.headElement;
+    createEffect(() => {
+        tabHeader.classList.toggle('fmisc-quick-draft-focus-tab', focused());
+    });
 
     const handleKeyDown = (event: KeyboardEvent) => {
         if (event.key.toLowerCase() === 'y' && event.altKey && isOwnedTabActive(runtime)) {
             event.preventDefault();
-            toggleFullScreen();
+            if (event.repeat) return;
+            const next = !focused();
+            runtime.data.zenMode = next;
+            focused(next);
+            requestAnimationFrame(() => runtime.protyle?.resize());
         }
     };
 
-    const tabHeader = runtime.model.tab.headElement;
     const blockBusyTabDrag = (event: DragEvent) => {
         if (!runtime.busy) return;
         // SiYuan snapshots custom tab data at dragstart, before the drop.
@@ -510,10 +968,34 @@ function ProtyleComponent(props: { runtime: DraftRuntime }) {
     };
     tabHeader.addEventListener('dragstart', blockBusyTabDrag, true);
 
+    const handlePageHide = (event: PageTransitionEvent) => {
+        if (getFrontend() !== 'desktop-window' || event.persisted) return;
+        try {
+            postLifecycleMessage(runtime.plugin.name, {
+                type: 'pagehide',
+                blockId: runtime.data.blockId
+            });
+        } catch {
+            // ignore
+        }
+    };
+
+    const pingChannel = getFrontend() === 'desktop-window'
+        ? new BroadcastChannel(lifecycleChannelName(runtime.plugin.name))
+        : undefined;
+    if (pingChannel) {
+        pingChannel.onmessage = ({ data }: MessageEvent<LifecycleMessage>) => {
+            if (!data || data.type !== 'ping' || data.blockId !== runtime.data.blockId) return;
+            pingChannel.postMessage({
+                type: 'pong',
+                id: data.id,
+                blockId: runtime.data.blockId
+            } satisfies LifecycleMessage);
+        };
+    }
+
     onMount(() => {
-        if (!divProtyle || !rootContainer || runtime.disposed) return;
-        rootContainer.classList.toggle('fullscreen', runtime.data.zenMode === true);
-        const protyle = new Protyle(app, divProtyle, {
+        const protyle = new Protyle(app, editorHost, {
             blockId: runtime.data.blockId,
             render: {
                 background: false,
@@ -537,38 +1019,77 @@ function ProtyleComponent(props: { runtime: DraftRuntime }) {
         });
         runtime.protyle = protyle;
         document.addEventListener('keydown', handleKeyDown);
+        window.addEventListener('pagehide', handlePageHide);
+        sendLifecycleFromView(runtime.plugin, {
+            type: 'update',
+            blockId: runtime.data.blockId,
+            finishMode: runtime.data.finishMode,
+            dailyNoteTemplate: runtime.data.dailyNoteTemplate,
+            appendState: runtime.data.appendState
+        });
     });
 
     onCleanup(() => {
         tabHeader.removeEventListener('dragstart', blockBusyTabDrag, true);
+        tabHeader.classList.remove('fmisc-quick-draft-focus-tab');
         document.removeEventListener('keydown', handleKeyDown);
+        window.removeEventListener('pagehide', handlePageHide);
+        pingChannel?.close();
         cleanupRuntime(runtime);
     });
 
-    return <div class="container" ref={rootContainer} style="height: 100%; display: flex; flex-direction: column;">
-        <div style="flex: 1; min-height: 0;" ref={divProtyle} />
-        <div style="display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-top: 1px solid var(--b3-border-color);">
+    const actionDescription = () => getFinishModeDescription({ finishMode: finishMode(), appendState: appendState() });
+
+    return <div class="fmisc-quick-draft" classList={{ 'fmisc-quick-draft--focused': focused() }}>
+        <div class="fmisc-quick-draft__editor" ref={editorHost} />
+        <Show when={notice()}>
+            <div class="fmisc-quick-draft__notice" role="status">{notice()}</div>
+        </Show>
+        <div class="fmisc-quick-draft__footer">
+            <label class="fmisc-quick-draft__policy" title={actionDescription()}>
+                <span aria-hidden="true">本稿</span>
+                <strong aria-hidden="true">{FINISH_MODE_OPTIONS[finishMode()]}</strong>
+                <svg aria-hidden="true"><use href="#iconDown" /></svg>
+                <select
+                    aria-label="本稿完成时如何处理"
+                    aria-description={actionDescription()}
+                    disabled={busy() || appendState() !== 'none'}
+                    onChange={event => {
+                        const next = normalizeFinishMode(event.currentTarget.value);
+                        // The host serializes this data when moving or restoring the tab.
+                        runtime.data.finishMode = next;
+                        finishMode(next);
+                        sendLifecycleFromView(runtime.plugin, {
+                            type: 'update',
+                            blockId: runtime.data.blockId,
+                            finishMode: next,
+                            dailyNoteTemplate: runtime.data.dailyNoteTemplate,
+                            appendState: runtime.data.appendState
+                        });
+                    }}
+                >
+                    <For each={Object.entries(FINISH_MODE_OPTIONS)}>
+                        {([mode, label]) => <option value={mode} selected={mode === finishMode()}>{label}</option>}
+                    </For>
+                </select>
+            </label>
             <button
-                class="b3-button b3-button--outline"
-                title="点击修改文档标题"
+                type="button"
+                class="fmisc-quick-draft__rename"
+                title="修改草稿标题"
+                aria-label="修改草稿标题"
                 disabled={busy()}
                 onClick={() => { void renameDraft(runtime); }}
-                style="max-width: 36%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
             >
-                {title() || '草稿'}
+                <svg aria-hidden="true"><use href="#iconEdit" /></svg>
             </button>
-            <span style="flex: 1; min-width: 80px; color: var(--b3-theme-on-surface-light); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                {getFinishModeDescription({ finishMode: runtime.data.finishMode, appendState: appendState() })}
-            </span>
-            <Show when={notice()}>
-                <span style="color: var(--b3-theme-error); font-size: 12px;">{notice()}</span>
-            </Show>
             <button
-                class="b3-button b3-button--text"
+                type="button"
+                class="fmisc-quick-draft__finish"
                 disabled={busy() || !ready()}
                 onClick={() => { void finishDraft(runtime); }}
             >
-                {getFinishActionLabel({ finishMode: runtime.data.finishMode, appendState: appendState() })}
+                {getFinishActionLabel({ finishMode: finishMode(), appendState: appendState() })}
             </button>
         </div>
     </div>;
@@ -618,6 +1139,16 @@ const disposeDraftView = (model: Custom) => {
     const runtime = views.get(model);
     if (!runtime) return;
     views.delete(model);
+    if (getFrontend() === 'desktop-window' && runtime.data.blockId) {
+        try {
+            postLifecycleMessage(runtime.plugin.name, {
+                type: 'tab_destroy',
+                blockId: runtime.data.blockId
+            });
+        } catch {
+            // ignore
+        }
+    }
     const disposer = runtime.renderDispose;
     runtime.renderDispose = undefined;
     try {
@@ -648,9 +1179,20 @@ export const registerTab = (plugin: FMiscPlugin) => {
             disposeDraftView(this);
         }
     });
-    tabRegistrations.set(plugin, getFrontend() === 'desktop'
-        ? answerDraftWritePermission(plugin.name, () => isQuickDraftEnabled(plugin))
-        : undefined);
+    if (getFrontend() === 'desktop') {
+        const stopPermission = answerDraftWritePermission(plugin.name, () => isQuickDraftEnabled(plugin));
+        const coordinator = startMainLifecycleCoordinator(plugin);
+        mainCoordinator = coordinator;
+        tabRegistrations.set(plugin, () => {
+            stopPermission();
+            coordinator.dispose();
+            if (mainCoordinator === coordinator) {
+                mainCoordinator = undefined;
+            }
+        });
+    } else {
+        tabRegistrations.set(plugin, undefined);
+    }
 };
 
 export const disposeTabs = (plugin: FMiscPlugin) => {
@@ -676,6 +1218,7 @@ export const disposeTabs = (plugin: FMiscPlugin) => {
 
 export const declareModuleConfig: IFuncModule['declareModuleConfig'] = {
     key: 'quick-draft',
+    title: 'Quick Draft',
     load: (data: any) => {
         if (!data || typeof data !== 'object') return;
         data.box && (DEFAULT_BOX = data.box);
@@ -686,8 +1229,8 @@ export const declareModuleConfig: IFuncModule['declareModuleConfig'] = {
     items: [
         {
             key: 'box',
-            title: 'Quick Draft 默认笔记本',
-            description: 'Quick Draft 存放草稿的默认笔记本；未配置或笔记本未打开时使用第一个已打开笔记本',
+            title: '默认笔记本',
+            description: '草稿建在该笔记本的今日日记下；未填或未打开时用第一个已打开的笔记本。',
             type: 'textinput',
             get: () => DEFAULT_BOX,
             set: (value: string) => {
@@ -696,8 +1239,8 @@ export const declareModuleConfig: IFuncModule['declareModuleConfig'] = {
         },
         {
             key: 'finishMode',
-            title: '完成时行为',
-            description: '点击“完成并关闭”时如何处理草稿；决定是否追加到今日日记及是否保留草稿',
+            title: '默认完成行为',
+            description: '新草稿使用此默认值；打开后可单独调整。关闭独立草稿窗会自动按本稿选择处理。',
             type: 'select',
             options: FINISH_MODE_OPTIONS,
             get: () => DEFAULT_FINISH_MODE,
@@ -708,8 +1251,9 @@ export const declareModuleConfig: IFuncModule['declareModuleConfig'] = {
         {
             key: 'dailyNoteTemplate',
             title: '日记插入模板',
-            description: '用于追加正文或引用到今日日记。必须包含 ${content} 占位符；其它文本会原样保留',
+            description: '追加正文或引用时，把 ${content} 替换成正文或草稿引用。',
             type: 'textarea',
+            direction: 'row',
             get: () => DEFAULT_DAILY_NOTE_TEMPLATE,
             set: (value: string) => {
                 DEFAULT_DAILY_NOTE_TEMPLATE = normalizeDailyNoteTemplate(value);
@@ -717,8 +1261,8 @@ export const declareModuleConfig: IFuncModule['declareModuleConfig'] = {
         },
         {
             key: 'zenMode',
-            title: '默认 Zen 模式',
-            description: 'Quick Draft 打开时是否进入 Zen 模式',
+            title: '打开时进入聚焦模式',
+            description: '隐藏编辑器顶栏，保留页签和关闭入口。Alt+Y 可临时切换。',
             type: 'checkbox',
             get: () => DEFAULT_ZEN_MODE,
             set: (value: boolean) => {
@@ -827,6 +1371,12 @@ export const openQuickDraft = async (body?: unknown): Promise<QuickDraftResult> 
             height: windowSize.height,
             width: windowSize.width,
             tab: createdTab
+        });
+        mainCoordinator?.trackDraft({
+            blockId: newDocId,
+            finishMode,
+            dailyNoteTemplate,
+            appendState: 'none'
         });
         return { ok: true, blockId: newDocId };
     } catch (error) {

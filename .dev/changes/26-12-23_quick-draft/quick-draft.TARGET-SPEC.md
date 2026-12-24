@@ -58,7 +58,16 @@ Quick Draft（QuickNote）用于从主窗口快捷键或菜单在独立窗口创
 
 ### 2.4 完成并关闭与日记插入
 
-在草稿视图内提供属于当前实例的控件：修改标题、当前完成行为说明、完成按钮和失败/未确认提示。原生关闭、关闭页签、移动页签、插件重载均不写入日记、不删除文档。
+底栏显示当前草稿的处理方式，支持临时修改；修改不影响新草稿的默认值，并随页签移动或恢复。平时只显示选项，解释在悬停时显示。修改标题和失败提示仍属于当前草稿。
+
+目标是主动关闭独立草稿窗时按本稿选择自动完成；移动页签、重载和普通清理不触发写入或隐藏/删除。基于 [SPIKE-REPORT](quick-draft.SPIKE-REPORT.md) 实测，思源 3.8.10 原生 `×` 会同步触发 `window.pagehide`（且不触发 `Custom.destroy`），拖回主窗口只触发 `Custom.destroy` 并使 `getAllTabs()` 立刻包含该文档，`BroadcastChannel` `ping/pong` 在遮挡和 ~68s 最小化下 0 丢失。因此由主窗口后台协调器负责收尾：
+
+- 独立草稿窗内仍保留底栏显式「完成」按钮；显式完成会立即标记 `settled` 并与后台收尾互斥，绝不重复追加。
+- 关闭独立草稿窗（`pagehide` 短宽限期加速 + `ping/pong` 兜底，排除 `tab_destroy` 与 `getAllTabs()`）后，由主窗口按本稿记录执行：
+  - `keep`：仅移除待处理记录；
+  - `discard`：写入 `custom-hidden: "true"` 软隐藏（文档树不可见但搜索仍命中），标记 `hidden-pending-delete`，下次主窗口加载时真删；
+  - `append-keep` / `reference`：空草稿安静跳过；非空草稿复用现有导出/模板/事务校验/`block-ref` 校验逻辑写入今日日记并保留草稿；失败或未确认时保留草稿、锁定 `appendState` 并弹出错误提示。
+- 待处理清单仅存元数据，保存在 `/data/storage/${pluginName}/quick-draft-pending.json`（不调用 `plugin.saveData()`，避免触发设置 reconciliation / 其他窗口 `onDataChanged`）；重启后仅自动清理已确认的 `hidden-pending-delete` 记录，不对上次遗留的 `open` 记录盲目自动追加。
 
 “完成时行为”为单一枚举，避免无效组合：
 
@@ -84,7 +93,8 @@ Quick Draft（QuickNote）用于从主窗口快捷键或菜单在独立窗口创
 - 页签初始标题取自 Tab 标题；修改标题使用安全输入对话框（通过 `input.value` 赋值，不拼接 HTML）。
 - 重命名使用完整内核响应判断 `code === 0`，成功后通过 `getBlockInfo` 读回规范标题并调用 `custom.tab.updateTitle`；读回失败提示“已修改但刷新失败”，不改写为失败。
 - 每个草稿实例独立维护标题、忙状态、append 状态、提示、Protyle、监听和 DOM；不使用全局单一 disposer。
-- Protyle 在 `after` 回调且页签仍激活时聚焦一次；Alt+Y 全屏切换只作用于当前激活草稿，Zen 的 `fullscreen` 类作用于包含编辑器和操作栏的根容器，不能遮挡操作栏。
+- Protyle 在 `after` 且页签仍激活时聚焦。`Alt+Y` 只切换当前草稿的聚焦布局，不重建编辑器；隐藏编辑器顶栏，但保留思源页签行、窗口关闭入口及多页签切换。正文与底栏对齐并减少留白，不再借用思源全局 `.fullscreen`。
+- 设置页把日记模板放在标签下方独占一行；默认完成行为用短选项，聚焦开关注明 `Alt+Y`。
 - 窗口尺寸从 `userConst.quickDraftWinSize` 读取，宽高分别回退 `defaultConstants` 默认值。
 
 ### 2.6 模块生命周期与 WebSocket
@@ -104,7 +114,7 @@ Quick Draft（QuickNote）用于从主窗口快捷键或菜单在独立窗口创
 
 ## 3. 架构与质量约束
 
-- 行为与请求流程由 `src/func/quick-draft/index.tsx` 拥有；参数、笔记本、路径、模板、尺寸及结果处理在 `logic.ts`；跨窗口启用状态查询在 `finish-permission.ts`。
+- 行为与请求流程由 `src/func/quick-draft/index.tsx` 拥有；参数、笔记本、路径、模板、尺寸及结果处理在 `logic.ts`；跨窗口启用状态查询在 `finish-permission.ts`；跨窗口生命周期消息、待处理清单规范化与自动收尾决策在 `lifecycle-sync.ts`。
 - `src/func/index.ts` 的设置/模块注册表保持不变；平台过滤不能影响配置键集合。
 - `src/index.ts` 仅负责在首个 `await` 前调用 `registerTab`，在实际 `onunload` 调用 `disposeTabs`。
 - WebSocket 只转发共享入口，不复制创建流程。
