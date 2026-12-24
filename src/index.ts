@@ -69,6 +69,10 @@ export default class FMiscPlugin extends Plugin {
     private settingsChangePending = false;
     private settingsPersistence?: SettingsPersistence;
 
+    get isActiveRuntime() {
+        return this.runtimeState === 'active';
+    }
+
     get petalRoute() {
         return '/data/storage/petal/' + this.name;
     }

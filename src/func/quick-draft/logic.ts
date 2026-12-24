@@ -1,7 +1,7 @@
 export type QuickDraftFinishMode =
     | 'keep'
     | 'discard'
-    | 'append-keep'
+    | 'move'
     | 'reference';
 
 export type QuickDraftAppendState = 'none' | 'unknown' | 'done';
@@ -35,17 +35,17 @@ export interface QuickDraftAppendResult {
 export const DEFAULT_DAILY_NOTE_TEMPLATE = '${content}';
 
 export const FINISH_MODE_OPTIONS: Record<QuickDraftFinishMode, string> = {
-    keep: '仅保留草稿',
-    discard: '丢弃草稿',
-    'append-keep': '追加正文',
-    reference: '添加引用'
+    keep: '保留草稿文档',
+    discard: '删除草稿文档',
+    move: '删除并将内容移动到日记',
+    reference: '保留文档并在日记中引用'
 };
 
 const FINISH_MODE_DESCRIPTIONS: Record<QuickDraftFinishMode, string> = {
-    keep: '完成时仅关闭页签，草稿保留在今日日记下。',
-    discard: '完成时删除草稿，不写入今日日记。',
-    'append-keep': '完成时把正文追加到今日日记末尾并保留草稿。',
-    reference: '完成时在今日日记末尾添加指向本稿的块引用并保留草稿。'
+    keep: '仅保留草稿文档在今日日记下，不写入今日日记正文。',
+    discard: '先隐藏草稿文档，下次启动时删除，不写入今日日记。',
+    move: '将正文追加到今日日记末尾并验证后，隐藏草稿并在下次启动时删除。',
+    reference: '在今日日记末尾插入指向本稿的块引用，并保留草稿文档。'
 };
 
 export const isQuickDraftFinishMode = (value: unknown): value is QuickDraftFinishMode => {
@@ -53,6 +53,9 @@ export const isQuickDraftFinishMode = (value: unknown): value is QuickDraftFinis
 };
 
 export const normalizeFinishMode = (value: unknown): QuickDraftFinishMode => {
+    if (value === 'append-keep' || value === 'append-delete') {
+        return 'move';
+    }
     return isQuickDraftFinishMode(value) ? value : 'keep';
 };
 
@@ -160,7 +163,7 @@ export const getFinishActionLabel = (
     switch (data.finishMode) {
         case 'discard':
             return '丢弃并关闭';
-        case 'append-keep':
+        case 'move':
         case 'reference':
             return '完成并关闭';
         default:

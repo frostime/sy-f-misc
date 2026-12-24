@@ -1,4 +1,4 @@
-import type { QuickDraftAppendState, QuickDraftFinishMode } from './logic.js';
+import { normalizeFinishMode, type QuickDraftAppendState, type QuickDraftFinishMode } from './logic.js';
 
 export type PendingDraftState = 'open' | 'hidden-pending-delete';
 
@@ -30,7 +30,8 @@ export type LifecycleMessage =
         remove: boolean;
     }
     | { type: 'pagehide'; blockId: string }
-    | { type: 'tab_destroy'; blockId: string };
+    | { type: 'tab_destroy'; blockId: string }
+    | { type: 'hidden-pending-delete'; blockId: string };
 
 export const lifecycleChannelName = (pluginName: string) =>
     `${pluginName}/quick-draft/lifecycle`;
@@ -55,7 +56,6 @@ export const shouldAutoFinalizeDraft = (input: {
     return true;
 };
 
-const VALID_MODES = new Set<QuickDraftFinishMode>(['keep', 'discard', 'append-keep', 'reference']);
 const VALID_APPEND_STATES = new Set<QuickDraftAppendState>(['none', 'unknown', 'done']);
 
 export const normalizePendingDraftRecords = (raw: unknown): PendingDraftRecord[] => {
@@ -66,9 +66,7 @@ export const normalizePendingDraftRecords = (raw: unknown): PendingDraftRecord[]
         if (!item || typeof item !== 'object') continue;
         const rec = item as Partial<PendingDraftRecord>;
         if (typeof rec.blockId !== 'string' || !rec.blockId || seen.has(rec.blockId)) continue;
-        const finishMode = VALID_MODES.has(rec.finishMode as QuickDraftFinishMode)
-            ? (rec.finishMode as QuickDraftFinishMode)
-            : 'keep';
+        const finishMode = normalizeFinishMode(rec.finishMode);
         const appendState = VALID_APPEND_STATES.has(rec.appendState as QuickDraftAppendState)
             ? (rec.appendState as QuickDraftAppendState)
             : 'none';

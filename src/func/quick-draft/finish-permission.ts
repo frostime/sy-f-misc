@@ -8,10 +8,14 @@ const channelName = (pluginName: string) => `${pluginName}/quick-draft/finish-pe
 
 // The main window owns the live Enable setting. A draft window can open before
 // that setting reaches disk, and older hosts don't propagate storage changes.
-export function answerDraftWritePermission(pluginName: string, isEnabled: () => boolean): () => void {
+export function answerDraftWritePermission(
+    pluginName: string,
+    isEnabled: () => boolean,
+    isReady: () => boolean = () => true
+): () => void {
     const channel = new BroadcastChannel(channelName(pluginName));
     channel.onmessage = ({ data }: MessageEvent<PermissionMessage>) => {
-        if (data?.type !== 'check') return;
+        if (data?.type !== 'check' || !isReady()) return;
         channel.postMessage({ type: 'result', id: data.id, enabled: isEnabled() } satisfies PermissionMessage);
     };
     return () => channel.close();

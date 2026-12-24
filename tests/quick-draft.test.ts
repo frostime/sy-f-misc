@@ -53,8 +53,9 @@ test('Quick Draft legacy autoDelete is ignored and defaults to keep', () => {
     assert.equal(data.zenMode, false);
     assert.equal(data.appendState, 'none');
 
-    assert.equal(normalizeFinishMode('append-keep'), 'append-keep');
-    assert.equal(normalizeFinishMode('append-delete'), 'keep');
+    assert.equal(normalizeFinishMode('move'), 'move');
+    assert.equal(normalizeFinishMode('append-keep'), 'move');
+    assert.equal(normalizeFinishMode('append-delete'), 'move');
     assert.equal(normalizeFinishMode('unknown'), 'keep');
 });
 
@@ -125,8 +126,11 @@ test('Quick Draft append retains the complete inserted DOM even when the returne
 test('Quick Draft write permission follows the live main-window setting without a disk round trip', async () => {
     const pluginName = 'test-quick-draft-write-permission';
     let enabled = false;
-    const stopAnswering = answerDraftWritePermission(pluginName, () => enabled);
+    let ready = false;
+    const stopAnswering = answerDraftWritePermission(pluginName, () => enabled, () => ready);
     try {
+        assert.equal(await requestDraftWritePermission(pluginName), 'unavailable');
+        ready = true;
         assert.equal(await requestDraftWritePermission(pluginName), 'disabled');
         enabled = true;
         assert.equal(await requestDraftWritePermission(pluginName), 'allowed');
@@ -141,16 +145,16 @@ test('Quick Draft write permission follows the live main-window setting without 
 test('Quick Draft finish descriptions reflect append lock state', () => {
     assert.equal(getFinishActionLabel({ finishMode: 'keep', appendState: 'none' }), '关闭');
     assert.equal(getFinishActionLabel({ finishMode: 'discard', appendState: 'none' }), '丢弃并关闭');
-    assert.equal(getFinishActionLabel({ finishMode: 'append-keep', appendState: 'none' }), '完成并关闭');
+    assert.equal(getFinishActionLabel({ finishMode: 'move', appendState: 'none' }), '完成并关闭');
     assert.equal(getFinishActionLabel({ finishMode: 'reference', appendState: 'none' }), '完成并关闭');
-    assert.equal(getFinishActionLabel({ finishMode: 'append-keep', appendState: 'unknown' }), '关闭');
-    assert.equal(getFinishActionLabel({ finishMode: 'append-keep', appendState: 'done' }), '关闭');
+    assert.equal(getFinishActionLabel({ finishMode: 'move', appendState: 'unknown' }), '关闭');
+    assert.equal(getFinishActionLabel({ finishMode: 'move', appendState: 'done' }), '关闭');
     assert.match(
-        getFinishModeDescription({ finishMode: 'append-keep', appendState: 'unknown' }),
+        getFinishModeDescription({ finishMode: 'move', appendState: 'unknown' }),
         /未确认/
     );
     assert.match(
-        getFinishModeDescription({ finishMode: 'append-keep', appendState: 'done' }),
+        getFinishModeDescription({ finishMode: 'move', appendState: 'done' }),
         /草稿已保留/
     );
 });
@@ -158,7 +162,7 @@ test('Quick Draft finish descriptions reflect append lock state', () => {
 test('Quick Draft lifecycle auto-finalize guard blocks drag, disable, lock, and hidden records', () => {
     const baseRecord = {
         blockId: '20261224180000-abcdefg',
-        finishMode: 'append-keep' as const,
+        finishMode: 'move' as const,
         dailyNoteTemplate: '${content}',
         appendState: 'none' as const,
         state: 'open' as const,

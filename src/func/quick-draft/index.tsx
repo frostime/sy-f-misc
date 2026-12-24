@@ -9,7 +9,6 @@
 import { createEffect, For, onCleanup, onMount, Show } from "solid-js";
 import { createSignalRef } from "@frostime/solid-signal-ref";
 import {
-    confirm,
     Dialog,
     getAllTabs,
     getFrontend,
@@ -98,6 +97,7 @@ interface DraftLifecycleCoordinator {
         appendState: QuickDraftAppendState;
     }) => void;
     settleDraft: (blockId: string, appendState: QuickDraftAppendState, remove: boolean) => void;
+    markHiddenPendingDelete: (blockId: string) => void;
 }
 
 interface DraftRuntime {
@@ -109,6 +109,7 @@ interface DraftRuntime {
     ready: boolean;
     disposed: boolean;
     busy: boolean;
+    lifecycleChannel?: BroadcastChannel;
     renderDispose?: () => void;
     setBusy?: (busy: boolean) => void;
     setReady?: (ready: boolean) => void;
@@ -136,6 +137,12 @@ const requireDraftWritePermission = async (plugin: FMiscPlugin) => {
         throw new Error('无法从主窗口确认 Quick Draft 是否启用，草稿已保留');
     }
     if (permission === 'disabled') {
+        console.warn('[quick-draft] write permission denied', {
+            frontend: getFrontend(),
+            enabled,
+            configValue: plugin.getConfig('Enable', `Enable${name}`),
+            isActiveRuntime: plugin.isActiveRuntime
+        });
         throw new Error('Quick Draft 已禁用，不能写入日记或丢弃草稿');
     }
 };
@@ -187,18 +194,6 @@ const renameDraft = async (runtime: DraftRuntime) => {
     }
 };
 
-const confirmAction = (title: string, message: string): Promise<boolean> => {
-    return new Promise(resolve => {
-        let settled = false;
-        const done = (value: boolean) => {
-            if (settled) return;
-            settled = true;
-            resolve(value);
-        };
-        confirm(title, message, () => done(true), () => done(false));
-    });
-};
-
 const flushEditor = async (editor: Protyle) => {
     const withFlush = editor as ProtyleWithFlush;
     if (typeof withFlush.flushPendingTransactions !== 'function') {
@@ -235,13 +230,6 @@ const resolveDraftNotebook = async (blockId: string): Promise<string> => {
 const verifyAppendedBlock = async (blockId: string, parentId: string): Promise<boolean> => {
     const response = await request('/api/block/getBlockInfo', { id: blockId }, 'response');
     return response?.code === 0 && response.data?.rootID === parentId;
-};
-
-const removeDraftDocument = async (blockId: string) => {
-    const response = await request('/api/filetree/removeDocByID', { id: blockId }, 'response');
-    if (!response || response.code !== 0) {
-        throw new Error(`删除草稿失败：${response?.msg || '未知错误'}`);
-    }
 };
 
 const isRuntimeOwned = (runtime: DraftRuntime) => {
@@ -340,18 +328,25 @@ const isBlockOpenInMainWindow = (plugin: FMiscPlugin, blockId: string): boolean 
     return false;
 };
 
-const sendLifecycleFromView = (plugin: FMiscPlugin, message: LifecycleMessage) => {
+const sendLifecycleFromView = (plugin: FMiscPlugin, message: LifecycleMessage, channel?: BroadcastChannel) => {
     if (getFrontend() === 'desktop') {
         if (!mainCoordinator) return;
         if (message.type === 'update') {
             mainCoordinator.updateDraft(message);
         } else if (message.type === 'settled') {
             mainCoordinator.settleDraft(message.blockId, message.appendState, message.remove);
+        } else if (message.type === 'hidden-pending-delete') {
+            mainCoordinator.markHiddenPendingDelete(message.blockId);
         }
         return;
     }
     try {
-        postLifecycleMessage(plugin.name, message);
+        if (channel) {
+            // Reuse the open channel so messages (especially during pagehide) aren't dropped by immediate close().
+            channel.postMessage(message);
+        } else {
+            postLifecycleMessage(plugin.name, message);
+        }
     } catch (error) {
         console.warn('[quick-draft] post lifecycle message failed', error);
     }
@@ -359,7 +354,7 @@ const sendLifecycleFromView = (plugin: FMiscPlugin, message: LifecycleMessage) =
 
 const appendDraftToDailyNote = async (options: {
     blockId: string;
-    mode: 'append-keep' | 'reference';
+    mode: 'move' | 'reference';
     dailyNoteTemplate: string;
     beforeAppend: () => Promise<boolean>;
     onAppendState: (state: QuickDraftAppendState) => void;
@@ -546,15 +541,22 @@ const startMainLifecycleCoordinator = (plugin: FMiscPlugin): DraftLifecycleCoord
                 }
             });
             if (result.ok) {
-                records.delete(blockId);
-                persist();
-                showMessage(
-                    record.finishMode === 'reference'
-                        ? '已在今日日记添加草稿引用（草稿已保留）'
-                        : '已将草稿正文追加到今日日记（草稿已保留）',
-                    3000,
-                    'info'
-                );
+                if (record.finishMode === 'move') {
+                    await hideDraftDocument(blockId);
+                    if (disposed) return;
+                    records.set(blockId, {
+                        ...record,
+                        appendState: 'done',
+                        state: 'hidden-pending-delete',
+                        updatedAt: Date.now()
+                    });
+                    persist();
+                    showMessage('已移动到今日日记（原稿已隐藏，将在下次启动时清理）', 3000, 'info');
+                } else {
+                    records.delete(blockId);
+                    persist();
+                    showMessage('已在今日日记添加草稿引用（草稿已保留）', 3000, 'info');
+                }
             }
         } catch (error) {
             if (!disposed) {
@@ -634,6 +636,24 @@ const startMainLifecycleCoordinator = (plugin: FMiscPlugin): DraftLifecycleCoord
         syncWatchdog();
     };
 
+    const markHiddenPendingDelete = (blockId: string) => {
+        if (!blockId || disposed) return;
+        clearPagehideTimer(blockId);
+        pingMisses.delete(blockId);
+        activeSessionIds.delete(blockId);
+        const prev = records.get(blockId);
+        records.set(blockId, {
+            blockId,
+            finishMode: 'discard',
+            dailyNoteTemplate: prev?.dailyNoteTemplate ?? DEFAULT_DAILY_NOTE_TEMPLATE,
+            appendState: prev?.appendState ?? 'none',
+            state: 'hidden-pending-delete',
+            updatedAt: Date.now()
+        });
+        persist();
+        syncWatchdog();
+    };
+
     channel.onmessage = ({ data }: MessageEvent<LifecycleMessage>) => {
         if (disposed || !data || typeof data !== 'object') return;
         if (data.type === 'pong') {
@@ -652,6 +672,10 @@ const startMainLifecycleCoordinator = (plugin: FMiscPlugin): DraftLifecycleCoord
         }
         if (data.type === 'settled') {
             settleDraft(data.blockId, data.appendState, data.remove);
+            return;
+        }
+        if (data.type === 'hidden-pending-delete') {
+            markHiddenPendingDelete(data.blockId);
             return;
         }
         if (data.type === 'tab_destroy') {
@@ -696,7 +720,8 @@ const startMainLifecycleCoordinator = (plugin: FMiscPlugin): DraftLifecycleCoord
         },
         trackDraft: record => updateDraft(record),
         updateDraft,
-        settleDraft
+        settleDraft,
+        markHiddenPendingDelete
     };
 };
 
@@ -721,24 +746,6 @@ const finishDraft = async (runtime: DraftRuntime) => {
     let editorDisabled = false;
 
     try {
-        if (mode !== 'keep') {
-            const confirmation = mode === 'discard'
-                ? {
-                    title: '丢弃草稿',
-                    message: '将删除当前草稿文档且不写入今日日记。确定继续？'
-                }
-                : mode === 'append-keep'
-                    ? {
-                        title: '追加到今日日记',
-                        message: '将草稿正文作为 Markdown 追加到今日日记末尾并保留草稿。追加仅复制 Markdown 内容，不保留思源原生块 ID、数据库等元数据。确定继续？'
-                    }
-                    : {
-                        title: '添加今日日记引用',
-                        message: '将在今日日记末尾添加指向当前草稿文档的块引用并保留草稿。确定继续？'
-                    };
-            const confirmed = await confirmAction(confirmation.title, confirmation.message);
-            if (!confirmed) return;
-        }
         if (runtime.disposed || !isRuntimeOwned(runtime)) return;
 
         if (typeof editor.disable === 'function') {
@@ -757,20 +764,20 @@ const finishDraft = async (runtime: DraftRuntime) => {
                 blockId: data.blockId,
                 appendState: data.appendState,
                 remove: true
-            });
+            }, runtime.lifecycleChannel);
             closeOwnedTab(runtime);
             return;
         }
         if (mode === 'discard') {
             await requireDraftWritePermission(runtime.plugin);
             if (!isRuntimeOwned(runtime)) return;
-            await removeDraftDocument(data.blockId);
+            // Soft-hide immediately so clicking 完成 without a confirmation dialog stays reversible until next startup.
+            await hideDraftDocument(data.blockId);
             sendLifecycleFromView(runtime.plugin, {
-                type: 'settled',
-                blockId: data.blockId,
-                appendState: data.appendState,
-                remove: true
-            });
+                type: 'hidden-pending-delete',
+                blockId: data.blockId
+            }, runtime.lifecycleChannel);
+            showMessage('草稿已隐藏，将在下次启动时清理', 2500, 'info');
             closeOwnedTab(runtime);
             return;
         }
@@ -793,17 +800,27 @@ const finishDraft = async (runtime: DraftRuntime) => {
                     finishMode: data.finishMode,
                     dailyNoteTemplate: data.dailyNoteTemplate,
                     appendState: state
-                });
+                }, runtime.lifecycleChannel);
             }
         });
         if (!result.ok) return;
 
-        sendLifecycleFromView(runtime.plugin, {
-            type: 'settled',
-            blockId: data.blockId,
-            appendState: 'done',
-            remove: true
-        });
+        if (mode === 'move') {
+            // Append is already verified in today's daily note; soft-hide now and hard-delete on next startup.
+            await hideDraftDocument(data.blockId);
+            sendLifecycleFromView(runtime.plugin, {
+                type: 'hidden-pending-delete',
+                blockId: data.blockId
+            }, runtime.lifecycleChannel);
+            showMessage('已移动到今日日记（原稿已隐藏，将在下次启动时清理）', 3000, 'info');
+        } else {
+            sendLifecycleFromView(runtime.plugin, {
+                type: 'settled',
+                blockId: data.blockId,
+                appendState: 'done',
+                remove: true
+            }, runtime.lifecycleChannel);
+        }
         if (!runtime.disposed && isRuntimeOwned(runtime)) {
             closeOwnedTab(runtime);
         }
@@ -968,21 +985,18 @@ function ProtyleComponent(props: { runtime: DraftRuntime }) {
     };
     tabHeader.addEventListener('dragstart', blockBusyTabDrag, true);
 
-    const handlePageHide = (event: PageTransitionEvent) => {
-        if (getFrontend() !== 'desktop-window' || event.persisted) return;
-        try {
-            postLifecycleMessage(runtime.plugin.name, {
-                type: 'pagehide',
-                blockId: runtime.data.blockId
-            });
-        } catch {
-            // ignore
-        }
-    };
-
     const pingChannel = getFrontend() === 'desktop-window'
         ? new BroadcastChannel(lifecycleChannelName(runtime.plugin.name))
         : undefined;
+    runtime.lifecycleChannel = pingChannel;
+
+    const handlePageHide = (event: PageTransitionEvent) => {
+        if (getFrontend() !== 'desktop-window' || event.persisted) return;
+        sendLifecycleFromView(runtime.plugin, {
+            type: 'pagehide',
+            blockId: runtime.data.blockId
+        }, pingChannel);
+    };
     if (pingChannel) {
         pingChannel.onmessage = ({ data }: MessageEvent<LifecycleMessage>) => {
             if (!data || data.type !== 'ping' || data.blockId !== runtime.data.blockId) return;
@@ -1026,7 +1040,7 @@ function ProtyleComponent(props: { runtime: DraftRuntime }) {
             finishMode: runtime.data.finishMode,
             dailyNoteTemplate: runtime.data.dailyNoteTemplate,
             appendState: runtime.data.appendState
-        });
+        }, pingChannel);
     });
 
     onCleanup(() => {
@@ -1034,6 +1048,7 @@ function ProtyleComponent(props: { runtime: DraftRuntime }) {
         tabHeader.classList.remove('fmisc-quick-draft-focus-tab');
         document.removeEventListener('keydown', handleKeyDown);
         window.removeEventListener('pagehide', handlePageHide);
+        runtime.lifecycleChannel = undefined;
         pingChannel?.close();
         cleanupRuntime(runtime);
     });
@@ -1065,7 +1080,7 @@ function ProtyleComponent(props: { runtime: DraftRuntime }) {
                             finishMode: next,
                             dailyNoteTemplate: runtime.data.dailyNoteTemplate,
                             appendState: runtime.data.appendState
-                        });
+                        }, runtime.lifecycleChannel);
                     }}
                 >
                     <For each={Object.entries(FINISH_MODE_OPTIONS)}>
@@ -1140,14 +1155,10 @@ const disposeDraftView = (model: Custom) => {
     if (!runtime) return;
     views.delete(model);
     if (getFrontend() === 'desktop-window' && runtime.data.blockId) {
-        try {
-            postLifecycleMessage(runtime.plugin.name, {
-                type: 'tab_destroy',
-                blockId: runtime.data.blockId
-            });
-        } catch {
-            // ignore
-        }
+        sendLifecycleFromView(runtime.plugin, {
+            type: 'tab_destroy',
+            blockId: runtime.data.blockId
+        }, runtime.lifecycleChannel);
     }
     const disposer = runtime.renderDispose;
     runtime.renderDispose = undefined;
@@ -1180,7 +1191,11 @@ export const registerTab = (plugin: FMiscPlugin) => {
         }
     });
     if (getFrontend() === 'desktop') {
-        const stopPermission = answerDraftWritePermission(plugin.name, () => isQuickDraftEnabled(plugin));
+        const stopPermission = answerDraftWritePermission(
+            plugin.name,
+            () => isQuickDraftEnabled(plugin),
+            () => plugin.isActiveRuntime
+        );
         const coordinator = startMainLifecycleCoordinator(plugin);
         mainCoordinator = coordinator;
         tabRegistrations.set(plugin, () => {
@@ -1216,6 +1231,20 @@ export const disposeTabs = (plugin: FMiscPlugin) => {
     }
 };
 
+const buildNotebookSelectOptions = (): Record<string, string> => {
+    const options: Record<string, string> = {
+        '': '自动（第一个已打开的笔记本）'
+    };
+    const notebooks = Array.isArray(window?.siyuan?.notebooks) ? lsOpenedNotebooks() : [];
+    for (const notebook of notebooks) {
+        options[notebook.id] = notebook.name || notebook.id;
+    }
+    if (DEFAULT_BOX && !Object.prototype.hasOwnProperty.call(options, DEFAULT_BOX)) {
+        options[DEFAULT_BOX] = `${DEFAULT_BOX}（当前未打开）`;
+    }
+    return options;
+};
+
 export const declareModuleConfig: IFuncModule['declareModuleConfig'] = {
     key: 'quick-draft',
     title: 'Quick Draft',
@@ -1230,8 +1259,11 @@ export const declareModuleConfig: IFuncModule['declareModuleConfig'] = {
         {
             key: 'box',
             title: '默认笔记本',
-            description: '草稿建在该笔记本的今日日记下；未填或未打开时用第一个已打开的笔记本。',
-            type: 'textinput',
+            description: '草稿建在该笔记本的今日日记下；未选择或未打开时用第一个已打开的笔记本。',
+            type: 'select',
+            get options() {
+                return buildNotebookSelectOptions();
+            },
             get: () => DEFAULT_BOX,
             set: (value: string) => {
                 DEFAULT_BOX = value;
